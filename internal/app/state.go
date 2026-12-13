@@ -37,6 +37,19 @@ const (
 	AppearanceDark
 )
 
+// UpdateStatus represents the lifecycle of checking/downloading/installing app updates.
+type UpdateStatus int
+
+const (
+	UpdateIdle UpdateStatus = iota
+	UpdateChecking
+	UpdateUpToDate
+	UpdateAvailable
+	UpdateDownloading
+	UpdateReady
+	UpdateError
+)
+
 // BacklinkGroup groups linked references coming from the same source page.
 type BacklinkGroup struct {
 	SourcePageID string
@@ -122,6 +135,21 @@ type State struct {
 	OnRevealDataDir func(dbPath string)
 	OnOpenURL       func(rawURL string)
 	OnFetchURLMeta  func(rawURL string)
+
+	// Built-in software updater state
+	AppVersion           string
+	UpdateStatus         UpdateStatus
+	UpdateVersion        string
+	UpdateNotes          string
+	UpdateDownloadURL    string
+	UpdateReleaseURL     string
+	UpdateCanAutoInstall bool
+	UpdateDownloaded     int64
+	UpdateTotal          int64
+	UpdateErrorMsg       string
+	OnCheckUpdates       func(silent bool)
+	OnInstallUpdate      func()
+	OnRestartApp         func()
 }
 
 // New creates an initialized State backed by st (st may be nil in pure UI tests).
@@ -232,6 +260,49 @@ func (s *State) RefreshURLMeta(rawURL string) {
 func (s *State) OpenExternalURL(rawURL string) {
 	if s.OnOpenURL != nil && rawURL != "" {
 		s.OnOpenURL(rawURL)
+	}
+}
+
+// CheckForUpdates triggers an asynchronous update check.
+func (s *State) CheckForUpdates(silent bool) {
+	if s.UpdateStatus == UpdateChecking || s.UpdateStatus == UpdateDownloading {
+		return
+	}
+	if !silent {
+		s.UpdateStatus = UpdateChecking
+		s.UpdateErrorMsg = ""
+	}
+	if s.OnCheckUpdates != nil {
+		s.OnCheckUpdates(silent)
+	}
+}
+
+// InstallUpdate downloads and installs the discovered update (or opens the release DMG in fallback mode).
+func (s *State) InstallUpdate() {
+	if s.UpdateStatus != UpdateAvailable {
+		return
+	}
+	if s.UpdateCanAutoInstall {
+		if s.OnInstallUpdate != nil {
+			s.UpdateStatus = UpdateDownloading
+			s.UpdateDownloaded = 0
+			s.UpdateTotal = 0
+			s.UpdateErrorMsg = ""
+			s.OnInstallUpdate()
+		}
+		return
+	}
+	if s.UpdateDownloadURL != "" {
+		s.OpenExternalURL(s.UpdateDownloadURL)
+	} else if s.UpdateReleaseURL != "" {
+		s.OpenExternalURL(s.UpdateReleaseURL)
+	}
+}
+
+// RestartApp relaunches Mora after an update has been installed.
+func (s *State) RestartApp() {
+	if s.OnRestartApp != nil {
+		s.OnRestartApp()
 	}
 }
 

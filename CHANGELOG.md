@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- Built-in signed auto-updater powered by MyGo (`mygo.Updater`) with live download progress bar, release notes preview, one-click install & relaunch, and GitHub Releases API fallback
+- Added **Updates** card in Settings (auto-surfaced when checking/updating), `Mora → Check for Updates…` menu item, and a subtle sidebar indicator dot after silent startup update checks
+
 ## 0.1.1
 
 - Smart external link rendering: inline URLs render as clickable compact pills, while standalone URL lines (including inside `Shift+Enter` multi-line blocks) expand into horizontal Bookmark Cards with title, description, thumbnail, and one-click card/pill toggle

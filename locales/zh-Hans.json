@@ -133,5 +133,19 @@
   "linkEditRaw": "编辑原始链接",
   "menuEdit": "编辑",
   "menuUndo": "撤销",
-  "menuRedo": "重做"
+  "menuRedo": "重做",
+  "menuCheckUpdates": "检查更新…",
+  "settingsUpdatesHeading": "软件更新",
+  "settingsCurrentVersion": "当前版本",
+  "settingsCheckUpdates": "检查更新",
+  "settingsCheckingUpdates": "检查中…",
+  "settingsUpToDate": "已是最新版本",
+  "settingsUpdateAvailable": "发现新版本 v{version}",
+  "settingsDownloadInstall": "下载并安装",
+  "settingsDownloadRelease": "下载 v{version}",
+  "settingsDownloading": "正在下载更新…",
+  "settingsUpdateReady": "v{version} 已准备就绪",
+  "settingsRestartNow": "重启以完成更新",
+  "settingsUpdateFailed": "检查更新失败",
+  "settingsViewReleaseNotes": "更新日志"
 }

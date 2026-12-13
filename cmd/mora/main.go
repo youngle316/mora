@@ -1,15 +1,18 @@
 package main
 
 import (
+	"context"
 	"log"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/yanglele/mora/internal/app"
 	"github.com/yanglele/mora/internal/netmeta"
 	"github.com/yanglele/mora/internal/store"
 	moraui "github.com/yanglele/mora/internal/ui"
+	"github.com/yanglele/mora/internal/updater"
 	"github.com/yanglele/mora/locales"
 	"github.com/yanglele/mora/resources"
 )
@@ -37,6 +40,16 @@ func main() {
 	fetcher := netmeta.New()
 	state := app.New(st)
 	state.DefaultDataDir = defDir
+	appVer := mygo.App.Version()
+	if appVer == "" {
+		appVer = "0.1.2"
+	}
+	state.AppVersion = appVer
+	updSvc := updater.New(appVer)
+	var (
+		updMu      sync.Mutex
+		pendingUpd *mygo.Update
+	)
 	state.OnRevealDataDir = func(path string) {
 		if path != "" && path != ":memory:" {
 			mygo.Shell.ShowItemInFolder(path)
@@ -47,11 +60,43 @@ func main() {
 			_ = mygo.Shell.OpenExternal(rawURL)
 		}
 	}
+	state.OnRestartApp = func() {
+		mygo.App.Relaunch()
+	}
 
 	installMenu := func(win *mygo.Window) {
 		m := locales.In(state.Language)
 		mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-			{Role: mygo.RoleAppMenu},
+			{
+				Label: mygo.App.Name(),
+				Submenu: []*mygo.MenuItem{
+					{Role: mygo.RoleAbout},
+					{
+						ID:    "app-check-updates",
+						Label: m.MenuCheckUpdates(),
+						Click: func(_ *mygo.MenuItem, w *mygo.Window) {
+							target := w
+							if target == nil {
+								target = win
+							}
+							if target != nil {
+								target.Update(func() {
+									state.Navigate(app.Route{Kind: app.RouteSettings})
+									state.CheckForUpdates(false)
+								})
+							}
+						},
+					},
+					mygo.Separator(),
+					{Role: mygo.RoleServices},
+					mygo.Separator(),
+					{Role: mygo.RoleHide},
+					{Role: mygo.RoleHideOthers},
+					{Role: mygo.RoleUnhide},
+					mygo.Separator(),
+					{Role: mygo.RoleQuit},
+				},
+			},
 			{Role: mygo.RoleFileMenu},
 			{
 				Label: m.MenuEdit(),
@@ -176,6 +221,90 @@ func main() {
 			}
 			go switchToDir(defDir)
 		}
+
+		state.OnCheckUpdates = func(silent bool) {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				res, err := updSvc.Check(ctx)
+				if err != nil {
+					if silent {
+						return
+					}
+					win.Update(func() {
+						state.UpdateStatus = app.UpdateError
+						state.UpdateErrorMsg = err.Error()
+					})
+					return
+				}
+				if !res.Available {
+					if silent {
+						return
+					}
+					win.Update(func() {
+						state.UpdateStatus = app.UpdateUpToDate
+						state.UpdateVersion = ""
+						state.UpdateNotes = ""
+						state.UpdateErrorMsg = ""
+					})
+					return
+				}
+				updMu.Lock()
+				pendingUpd = res.Native
+				updMu.Unlock()
+				win.Update(func() {
+					state.UpdateStatus = app.UpdateAvailable
+					state.UpdateVersion = res.Version
+					state.UpdateNotes = res.Notes
+					state.UpdateDownloadURL = res.DownloadURL
+					state.UpdateReleaseURL = res.ReleaseURL
+					state.UpdateCanAutoInstall = res.CanAutoInstall
+					state.UpdateErrorMsg = ""
+				})
+			}()
+		}
+
+		state.OnInstallUpdate = func() {
+			updMu.Lock()
+			up := pendingUpd
+			updMu.Unlock()
+			if up == nil {
+				return
+			}
+			go func() {
+				var lastTick time.Time
+				err := up.Install(context.Background(), func(downloaded, total int64) {
+					now := time.Now()
+					if now.Sub(lastTick) < 100*time.Millisecond && downloaded < total {
+						return
+					}
+					lastTick = now
+					win.Update(func() {
+						state.UpdateDownloaded = downloaded
+						state.UpdateTotal = total
+					})
+				})
+				if err != nil {
+					win.Update(func() {
+						state.UpdateStatus = app.UpdateError
+						state.UpdateErrorMsg = err.Error()
+					})
+					return
+				}
+				win.Update(func() {
+					state.UpdateStatus = app.UpdateReady
+					state.UpdateErrorMsg = ""
+				})
+			}()
+		}
+
+		// Silent one-shot background update check shortly after startup.
+		go func() {
+			time.Sleep(3 * time.Second)
+			win.Update(func() {
+				state.CheckForUpdates(true)
+			})
+		}()
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

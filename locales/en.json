@@ -144,5 +144,19 @@
   "linkEditRaw": "Edit URL",
   "menuEdit": "Edit",
   "menuUndo": "Undo",
-  "menuRedo": "Redo"
+  "menuRedo": "Redo",
+  "menuCheckUpdates": "Check for Updates…",
+  "settingsUpdatesHeading": "Updates",
+  "settingsCurrentVersion": "Current version",
+  "settingsCheckUpdates": "Check for updates",
+  "settingsCheckingUpdates": "Checking…",
+  "settingsUpToDate": "You're up to date",
+  "settingsUpdateAvailable": "New version v{version} available",
+  "settingsDownloadInstall": "Download & Install",
+  "settingsDownloadRelease": "Download v{version}",
+  "settingsDownloading": "Downloading update…",
+  "settingsUpdateReady": "v{version} is ready to install",
+  "settingsRestartNow": "Restart to Update",
+  "settingsUpdateFailed": "Update check failed",
+  "settingsViewReleaseNotes": "Release Notes"
 }

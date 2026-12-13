@@ -2,7 +2,7 @@
   "name": "Mora",
   "slug": "mora",
   "identifier": "com.youngle316.mora",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "main": "./cmd/mora",
   "out": "build",
   "icon": "resources/icon.png",

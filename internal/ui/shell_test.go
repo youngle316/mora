@@ -435,6 +435,44 @@ func TestOutlinerUndoRedoDeleteAndEdit(t *testing.T) {
 	}
 }
 
+func TestSettingsUpdatesLifecycle(t *testing.T) {
+	s, tt := newTestShell(t)
+	s.SetLanguage("zh-Hans")
+	s.AppVersion = "0.1.1"
+	s.Navigate(app.Route{Kind: app.RouteSettings})
+	settle(tt)
+
+	if !tt.HasText("软件更新") || !tt.HasText("v0.1.1") || !tt.HasText("检查更新") {
+		t.Fatalf("settings updates initial texts %q, want 软件更新 / v0.1.1 / 检查更新", tt.Texts())
+	}
+
+	// Simulate an update being found
+	s.UpdateStatus = app.UpdateAvailable
+	s.UpdateVersion = "0.1.2"
+	s.UpdateNotes = "- 内置签名自动更新与进度条\n- 支持 GitHub Release 自动检测"
+	s.UpdateCanAutoInstall = true
+	settle(tt)
+	if !tt.HasText("发现新版本 v0.1.2") || !tt.HasText("下载并安装") {
+		t.Fatalf("update available texts %q", tt.Texts())
+	}
+
+	// Simulate downloading progress
+	s.UpdateStatus = app.UpdateDownloading
+	s.UpdateDownloaded = 4 * 1024 * 1024
+	s.UpdateTotal = 8 * 1024 * 1024
+	settle(tt)
+	if !tt.HasText("50%") {
+		t.Fatalf("downloading texts %q, want 50%% progress", tt.Texts())
+	}
+
+	// Simulate ready to restart
+	s.UpdateStatus = app.UpdateReady
+	settle(tt)
+	if !tt.HasText("重启以完成更新") {
+		t.Fatalf("ready texts %q, want 重启以完成更新", tt.Texts())
+	}
+}
+
 func TestShellVisualSnapshots(t *testing.T) {
 	outDir := os.Getenv("MORA_SNAPSHOT_DIR")
 	if outDir == "" {
@@ -520,8 +558,18 @@ func TestShellVisualSnapshots(t *testing.T) {
 	save("mora-links-light-zh.png", tt)
 
 	s.Navigate(app.Route{Kind: app.RouteSettings})
+	s.AppVersion = "0.1.1"
+	s.UpdateStatus = app.UpdateAvailable
+	s.UpdateVersion = "0.1.2"
+	s.UpdateNotes = "- 内置签名自动检查更新与进度条下载\n- 菜单栏新增「检查更新…」入口"
+	s.UpdateCanAutoInstall = true
 	settle(tt)
-	tt.Click("14 pt (默认)")
+	// Scroll settings down to show the Updates card clearly
+	tt.Scroll(640, 400, 0, -400)
 	settle(tt)
-	save("mora-settings-select-light.png", tt)
+	save("mora-settings-updates-light.png", tt)
+
+	s.Appearance = app.AppearanceDark
+	settle(tt)
+	save("mora-settings-updates-dark.png", tt)
 }

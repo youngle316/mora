@@ -1379,3 +1379,149 @@ func MenuRedo() string { return In(i18n.Locale()).MenuRedo() }
 func (msgs Messages) MenuRedo() string {
 	return Catalog.Format(msgs.locale, "menuRedo", nil)
 }
+
+// MenuCheckUpdates says "Check for Updates…"
+// in the language the app shows.
+func MenuCheckUpdates() string { return In(i18n.Locale()).MenuCheckUpdates() }
+
+// MenuCheckUpdates says "Check for Updates…"
+// in the language of msgs.
+func (msgs Messages) MenuCheckUpdates() string {
+	return Catalog.Format(msgs.locale, "menuCheckUpdates", nil)
+}
+
+// SettingsUpdatesHeading says "Updates"
+// in the language the app shows.
+func SettingsUpdatesHeading() string { return In(i18n.Locale()).SettingsUpdatesHeading() }
+
+// SettingsUpdatesHeading says "Updates"
+// in the language of msgs.
+func (msgs Messages) SettingsUpdatesHeading() string {
+	return Catalog.Format(msgs.locale, "settingsUpdatesHeading", nil)
+}
+
+// SettingsCurrentVersion says "Current version"
+// in the language the app shows.
+func SettingsCurrentVersion() string { return In(i18n.Locale()).SettingsCurrentVersion() }
+
+// SettingsCurrentVersion says "Current version"
+// in the language of msgs.
+func (msgs Messages) SettingsCurrentVersion() string {
+	return Catalog.Format(msgs.locale, "settingsCurrentVersion", nil)
+}
+
+// SettingsCheckUpdates says "Check for updates"
+// in the language the app shows.
+func SettingsCheckUpdates() string { return In(i18n.Locale()).SettingsCheckUpdates() }
+
+// SettingsCheckUpdates says "Check for updates"
+// in the language of msgs.
+func (msgs Messages) SettingsCheckUpdates() string {
+	return Catalog.Format(msgs.locale, "settingsCheckUpdates", nil)
+}
+
+// SettingsCheckingUpdates says "Checking…"
+// in the language the app shows.
+func SettingsCheckingUpdates() string { return In(i18n.Locale()).SettingsCheckingUpdates() }
+
+// SettingsCheckingUpdates says "Checking…"
+// in the language of msgs.
+func (msgs Messages) SettingsCheckingUpdates() string {
+	return Catalog.Format(msgs.locale, "settingsCheckingUpdates", nil)
+}
+
+// SettingsUpToDate says "You're up to date"
+// in the language the app shows.
+func SettingsUpToDate() string { return In(i18n.Locale()).SettingsUpToDate() }
+
+// SettingsUpToDate says "You're up to date"
+// in the language of msgs.
+func (msgs Messages) SettingsUpToDate() string {
+	return Catalog.Format(msgs.locale, "settingsUpToDate", nil)
+}
+
+// SettingsUpdateAvailable says "New version v{version} available"
+// in the language the app shows.
+func SettingsUpdateAvailable(version string) string {
+	return In(i18n.Locale()).SettingsUpdateAvailable(version)
+}
+
+// SettingsUpdateAvailable says "New version v{version} available"
+// in the language of msgs.
+func (msgs Messages) SettingsUpdateAvailable(version string) string {
+	return Catalog.Format(msgs.locale, "settingsUpdateAvailable", map[string]any{"version": version})
+}
+
+// SettingsDownloadInstall says "Download & Install"
+// in the language the app shows.
+func SettingsDownloadInstall() string { return In(i18n.Locale()).SettingsDownloadInstall() }
+
+// SettingsDownloadInstall says "Download & Install"
+// in the language of msgs.
+func (msgs Messages) SettingsDownloadInstall() string {
+	return Catalog.Format(msgs.locale, "settingsDownloadInstall", nil)
+}
+
+// SettingsDownloadRelease says "Download v{version}"
+// in the language the app shows.
+func SettingsDownloadRelease(version string) string {
+	return In(i18n.Locale()).SettingsDownloadRelease(version)
+}
+
+// SettingsDownloadRelease says "Download v{version}"
+// in the language of msgs.
+func (msgs Messages) SettingsDownloadRelease(version string) string {
+	return Catalog.Format(msgs.locale, "settingsDownloadRelease", map[string]any{"version": version})
+}
+
+// SettingsDownloading says "Downloading update…"
+// in the language the app shows.
+func SettingsDownloading() string { return In(i18n.Locale()).SettingsDownloading() }
+
+// SettingsDownloading says "Downloading update…"
+// in the language of msgs.
+func (msgs Messages) SettingsDownloading() string {
+	return Catalog.Format(msgs.locale, "settingsDownloading", nil)
+}
+
+// SettingsUpdateReady says "v{version} is ready to install"
+// in the language the app shows.
+func SettingsUpdateReady(version string) string {
+	return In(i18n.Locale()).SettingsUpdateReady(version)
+}
+
+// SettingsUpdateReady says "v{version} is ready to install"
+// in the language of msgs.
+func (msgs Messages) SettingsUpdateReady(version string) string {
+	return Catalog.Format(msgs.locale, "settingsUpdateReady", map[string]any{"version": version})
+}
+
+// SettingsRestartNow says "Restart to Update"
+// in the language the app shows.
+func SettingsRestartNow() string { return In(i18n.Locale()).SettingsRestartNow() }
+
+// SettingsRestartNow says "Restart to Update"
+// in the language of msgs.
+func (msgs Messages) SettingsRestartNow() string {
+	return Catalog.Format(msgs.locale, "settingsRestartNow", nil)
+}
+
+// SettingsUpdateFailed says "Update check failed"
+// in the language the app shows.
+func SettingsUpdateFailed() string { return In(i18n.Locale()).SettingsUpdateFailed() }
+
+// SettingsUpdateFailed says "Update check failed"
+// in the language of msgs.
+func (msgs Messages) SettingsUpdateFailed() string {
+	return Catalog.Format(msgs.locale, "settingsUpdateFailed", nil)
+}
+
+// SettingsViewReleaseNotes says "Release Notes"
+// in the language the app shows.
+func SettingsViewReleaseNotes() string { return In(i18n.Locale()).SettingsViewReleaseNotes() }
+
+// SettingsViewReleaseNotes says "Release Notes"
+// in the language of msgs.
+func (msgs Messages) SettingsViewReleaseNotes() string {
+	return Catalog.Format(msgs.locale, "settingsViewReleaseNotes", nil)
+}

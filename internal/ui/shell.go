@@ -274,6 +274,9 @@ func sidebar(c *ui.Context, s *app.State, tk *theme.Tokens) {
 					if action.ActionIcon(c, lucide.Settings(), smallIcon(m.NavSettings())).Clicked() {
 						s.Navigate(app.Route{Kind: app.RouteSettings})
 					}
+					if s.UpdateStatus == app.UpdateAvailable || s.UpdateStatus == app.UpdateReady {
+						ui.Box(c.Key("upd-dot")).Size(6, 6).Radius(3).Background(tk.Info).Margin(0, 2, 10, -4)
+					}
 				})
 			})
 		})
@@ -507,7 +510,17 @@ func allPagesView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 
 func settingsView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 	m := tr(c, s)
+	showUpdatesFirst := s.UpdateStatus == app.UpdateChecking ||
+		s.UpdateStatus == app.UpdateAvailable ||
+		s.UpdateStatus == app.UpdateDownloading ||
+		s.UpdateStatus == app.UpdateReady ||
+		s.UpdateStatus == app.UpdateError
+
 	ui.Column(c).Gap(24).AlignItems(ui.Stretch).Children(func() {
+		if showUpdatesFirst {
+			renderUpdatesSettingsCard(c, s, tk)
+		}
+
 		// Typography section (PopAgent-style card with live preview)
 		renderTypographySettingsCard(c, s, tk)
 
@@ -601,6 +614,11 @@ func settingsView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 				})
 			})
 		})
+
+		// Software updates section (shown at bottom when idle/up-to-date)
+		if !showUpdatesFirst {
+			renderUpdatesSettingsCard(c, s, tk)
+		}
 	})
 }
 
