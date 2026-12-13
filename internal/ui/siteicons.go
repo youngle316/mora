@@ -99,3 +99,43 @@ func renderSiteIcon(c *ui.Context, siteKind, rawURL string, faviconData []byte, 
 
 	ui.Icon(c, lucide.Globe()).FontSize(size).TextColor(tk.TextDescription).Shrink(0)
 }
+
+// paintSiteIcon paints the brand vector SVG or cached favicon bitmap directly into rect r
+// (used by ui.RichText.DrawObjects so inline URLs flow inside paragraphs without line breaks).
+func paintSiteIcon(p *ui.Painter, siteKind, rawURL string, faviconData []byte, r ui.Rect, tk *theme.Tokens) {
+	switch siteKind {
+	case "youtube":
+		p.Image(svgBrandYouTube, r, ui.Contain)
+		return
+	case "x":
+		p.Icon(svgBrandX, insetRect(r, 1), tk.Text)
+		return
+	case "github":
+		p.Icon(svgBrandGitHub, insetRect(r, 0.5), tk.Text)
+		return
+	case "bilibili":
+		p.Image(svgBrandBilibili, r, ui.Contain)
+		return
+	case "reddit":
+		p.Image(svgBrandReddit, r, ui.Contain)
+		return
+	case "notion":
+		p.Icon(svgBrandNotion, insetRect(r, 0.5), tk.Text)
+		return
+	case "figma":
+		p.Image(svgBrandFigma, r, ui.Contain)
+		return
+	}
+	if bm := cachedFavicon(rawURL, faviconData); bm != nil {
+		p.Image(bm, r, ui.Contain)
+		return
+	}
+	p.Icon(lucide.Globe(), insetRect(r, 0.5), tk.TextDescription)
+}
+
+func insetRect(r ui.Rect, d float32) ui.Rect {
+	if r.W <= 2*d || r.H <= 2*d {
+		return r
+	}
+	return ui.Rect{X: r.X + d, Y: r.Y + d, W: r.W - 2*d, H: r.H - 2*d}
+}

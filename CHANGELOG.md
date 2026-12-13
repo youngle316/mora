@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- Upgraded outliner inline rendering to true flowing `ui.RichText` so highlights, inline code, `[[Page Links]]`, `#tags`, and external links with brand icons/favicons wrap smoothly mid-sentence without forced line breaks
+- Added full Markdown formatting support: `**bold**`, `*italic*`, `~~strikethrough~~`, headings (`#` / `##` / `###`), and blockquotes (`> `)
+- Added editor formatting wrap/toggle shortcuts with undo support: `⌘B` (bold), `⌘I` (italic), `⇧⌘X` (strikethrough), `⌘E` (inline code), and `⇧⌘H` (highlight)
+
 ## 0.1.2
 
 - Built-in signed auto-updater powered by MyGo (`mygo.Updater`) with live download progress bar, release notes preview, one-click install & relaunch, and GitHub Releases API fallback

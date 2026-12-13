@@ -42,7 +42,7 @@ func main() {
 	state.DefaultDataDir = defDir
 	appVer := mygo.App.Version()
 	if appVer == "" {
-		appVer = "0.1.2"
+		appVer = "0.1.3"
 	}
 	state.AppVersion = appVer
 	updSvc := updater.New(appVer)

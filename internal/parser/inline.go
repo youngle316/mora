@@ -16,7 +16,28 @@ const (
 	TokenCode
 	TokenHighlight
 	TokenURL
+	TokenBold
+	TokenItalic
+	TokenStrike
 )
+
+// ParseLinePrefix detects Markdown block-level prefixes at the start of a line:
+// "# " (H1), "## " (H2), "### " (H3), or "> " (blockquote).
+// "#tag" without a space is NOT treated as a heading.
+func ParseLinePrefix(line string) (headingLevel int, isQuote bool, body string) {
+	switch {
+	case strings.HasPrefix(line, "### "):
+		return 3, false, line[4:]
+	case strings.HasPrefix(line, "## "):
+		return 2, false, line[3:]
+	case strings.HasPrefix(line, "# "):
+		return 1, false, line[2:]
+	case strings.HasPrefix(line, "> "):
+		return 0, true, line[2:]
+	default:
+		return 0, false, line
+	}
+}
 
 // Token is one inline segment parsed from block source text.
 type Token struct {
@@ -84,6 +105,49 @@ func ParseInline(s string) []Token {
 					flush()
 					raw := s[i : i+2+end+2]
 					out = append(out, Token{Kind: TokenHighlight, Text: body, Raw: raw})
+					i += len(raw)
+					continue
+				}
+			}
+		}
+
+		// **Bold**
+		if strings.HasPrefix(s[i:], "**") {
+			if end := strings.Index(s[i+2:], "**"); end > 0 {
+				body := s[i+2 : i+2+end]
+				if !strings.ContainsAny(body, "\n\r") && strings.TrimSpace(body) != "" {
+					flush()
+					raw := s[i : i+2+end+2]
+					out = append(out, Token{Kind: TokenBold, Text: body, Raw: raw})
+					i += len(raw)
+					continue
+				}
+			}
+		}
+
+		// ~~Strikethrough~~
+		if strings.HasPrefix(s[i:], "~~") {
+			if end := strings.Index(s[i+2:], "~~"); end > 0 {
+				body := s[i+2 : i+2+end]
+				if !strings.ContainsAny(body, "\n\r") && strings.TrimSpace(body) != "" {
+					flush()
+					raw := s[i : i+2+end+2]
+					out = append(out, Token{Kind: TokenStrike, Text: body, Raw: raw})
+					i += len(raw)
+					continue
+				}
+			}
+		}
+
+		// *Italic* (single *, must not start/end with space so math like "3 * 4 * 5" stays plain text)
+		if s[i] == '*' && !strings.HasPrefix(s[i:], "**") {
+			if end := strings.IndexByte(s[i+1:], '*'); end > 0 {
+				body := s[i+1 : i+1+end]
+				if !strings.ContainsAny(body, "\n\r") &&
+					!strings.HasPrefix(body, " ") && !strings.HasSuffix(body, " ") {
+					flush()
+					raw := s[i : i+1+end+1]
+					out = append(out, Token{Kind: TokenItalic, Text: body, Raw: raw})
 					i += len(raw)
 					continue
 				}

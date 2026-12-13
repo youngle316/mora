@@ -42,6 +42,7 @@ type OutlineDoc struct {
 	FocusedID       string
 	PendingFocusID  string
 	PendingCaret    int // -1 means end of block
+	PendingSelEnd   int // -2 means collapse to PendingCaret
 	LastSelStart    int
 	LastSelEnd      int
 	LastFocusedText string
@@ -60,10 +61,11 @@ type OutlineDoc struct {
 // LoadOutline loads all blocks for pageID from st and ensures at least one root block exists.
 func LoadOutline(st *store.Store, pageID string) (*OutlineDoc, error) {
 	doc := &OutlineDoc{
-		PageID:       pageID,
-		Store:        st,
-		ByID:         map[string]*BlockNode{},
-		PendingCaret: -1,
+		PageID:        pageID,
+		Store:         st,
+		ByID:          map[string]*BlockNode{},
+		PendingCaret:  -1,
+		PendingSelEnd: -2,
 	}
 
 	var blocks []store.Block
@@ -179,6 +181,7 @@ func (d *OutlineDoc) RequestFocus(id string, caret int) {
 	d.FocusedID = id
 	d.PendingFocusID = id
 	d.PendingCaret = caret
+	d.PendingSelEnd = -2
 	if d.OnActive != nil {
 		d.OnActive(d.PageID)
 	}
@@ -191,6 +194,77 @@ func (d *OutlineDoc) RequestFocus(id string, caret int) {
 		}
 		d.LastSelStart, d.LastSelEnd = pos, pos
 	}
+}
+
+// RequestSelection schedules focus onto id with the given rune selection range [start, end].
+func (d *OutlineDoc) RequestSelection(id string, start, end int) {
+	d.FocusedID = id
+	d.PendingFocusID = id
+	d.PendingCaret = start
+	d.PendingSelEnd = end
+	if d.OnActive != nil {
+		d.OnActive(d.PageID)
+	}
+	if n, ok := d.ByID[id]; ok {
+		d.LastFocusedText = n.Content
+		rlen := len([]rune(n.Content))
+		s := min(max(start, 0), rlen)
+		e := min(max(end, s), rlen)
+		d.LastSelStart, d.LastSelEnd = s, e
+	}
+}
+
+// ToggleWrapSelection wraps or unwraps the selected rune range in liveText with delim
+// (e.g. "**", "*", "~~", "`", "=="), records an undo checkpoint, and persists the block.
+func (d *OutlineDoc) ToggleWrapSelection(id, liveText string, selStart, selEnd int, delim string) (string, int, int) {
+	runes := []rune(liveText)
+	rlen := len(runes)
+	if selStart > selEnd {
+		selStart, selEnd = selEnd, selStart
+	}
+	selStart = min(max(selStart, 0), rlen)
+	selEnd = min(max(selEnd, selStart), rlen)
+
+	dRunes := []rune(delim)
+	dLen := len(dRunes)
+	d.RecordStructuralUndo(id, selEnd, id, liveText)
+
+	var next string
+	var nextStart, nextEnd int
+
+	if selStart == selEnd {
+		before := string(runes[:selStart])
+		after := string(runes[selEnd:])
+		next = before + delim + delim + after
+		nextStart = selStart + dLen
+		nextEnd = nextStart
+	} else {
+		selected := string(runes[selStart:selEnd])
+		// Case A: selection itself already starts and ends with delim
+		if selEnd-selStart >= 2*dLen &&
+			string(runes[selStart:selStart+dLen]) == delim &&
+			string(runes[selEnd-dLen:selEnd]) == delim {
+			inner := string(runes[selStart+dLen : selEnd-dLen])
+			next = string(runes[:selStart]) + inner + string(runes[selEnd:])
+			nextStart = selStart
+			nextEnd = selEnd - 2*dLen
+		} else if selStart >= dLen && selEnd+dLen <= rlen &&
+			string(runes[selStart-dLen:selStart]) == delim &&
+			string(runes[selEnd:selEnd+dLen]) == delim {
+			// Case B: characters immediately surrounding selection are delim
+			next = string(runes[:selStart-dLen]) + selected + string(runes[selEnd+dLen:])
+			nextStart = selStart - dLen
+			nextEnd = selEnd - dLen
+		} else {
+			next = string(runes[:selStart]) + delim + selected + delim + string(runes[selEnd:])
+			nextStart = selStart + dLen
+			nextEnd = selEnd + dLen
+		}
+	}
+
+	_ = d.SaveContent(id, next)
+	d.RequestSelection(id, nextStart, nextEnd)
+	return next, nextStart, nextEnd
 }
 
 func (d *OutlineDoc) captureSnapshot(focusID string, caret int, overrideID, overrideContent string) outlineSnapshot {

@@ -44,3 +44,32 @@ func TestParseInlineURLsAndStandalone(t *testing.T) {
 		t.Errorf("SmartURLLabel GH = (%q, %q, %q)", kind, short, dom)
 	}
 }
+
+func TestParseInlineFormattingAndLinePrefix(t *testing.T) {
+	toks := ParseInline("普通 **加粗** *斜体* ~~删除~~ ==高亮== `code` 3 * 4 * 5")
+	wantKinds := []TokenKind{
+		TokenText, TokenBold, TokenText, TokenItalic, TokenText,
+		TokenStrike, TokenText, TokenHighlight, TokenText, TokenCode, TokenText,
+	}
+	if len(toks) != len(wantKinds) {
+		t.Fatalf("got %d tokens %+v, want %d", len(toks), toks, len(wantKinds))
+	}
+	for i, k := range wantKinds {
+		if toks[i].Kind != k {
+			t.Errorf("token[%d] kind = %v, want %v (%+v)", i, toks[i].Kind, k, toks[i])
+		}
+	}
+	if toks[1].Text != "加粗" || toks[3].Text != "斜体" || toks[5].Text != "删除" || toks[7].Text != "高亮" {
+		t.Errorf("unexpected token texts: %+v", toks)
+	}
+
+	if h, q, b := ParseLinePrefix("## 二级标题"); h != 2 || q || b != "二级标题" {
+		t.Errorf("ParseLinePrefix H2 = (%d, %v, %q)", h, q, b)
+	}
+	if h, q, b := ParseLinePrefix("#tag 不是标题"); h != 0 || q || b != "#tag 不是标题" {
+		t.Errorf("ParseLinePrefix #tag = (%d, %v, %q)", h, q, b)
+	}
+	if h, q, b := ParseLinePrefix("> 引用一段话"); h != 0 || !q || b != "引用一段话" {
+		t.Errorf("ParseLinePrefix quote = (%d, %v, %q)", h, q, b)
+	}
+}

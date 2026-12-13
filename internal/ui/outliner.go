@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
@@ -268,9 +269,14 @@ func renderEditingBlock(c *ui.Context, s *app.State, doc *app.OutlineDoc, node *
 		if caret < 0 || caret > rlen {
 			caret = rlen
 		}
-		in.SetTextSelection(caret, caret)
+		selEnd := caret
+		if doc.PendingSelEnd >= 0 {
+			selEnd = min(max(doc.PendingSelEnd, caret), rlen)
+		}
+		in.SetTextSelection(caret, selEnd)
 		doc.PendingFocusID = ""
-		doc.LastSelStart, doc.LastSelEnd = caret, caret
+		doc.PendingSelEnd = -2
+		doc.LastSelStart, doc.LastSelEnd = caret, selEnd
 		doc.LastFocusedText = node.Content
 	}
 
@@ -328,6 +334,29 @@ func renderEditingBlock(c *ui.Context, s *app.State, doc *app.OutlineDoc, node *
 				return true
 			}
 			return false
+		}
+
+		// Markdown inline formatting shortcuts:
+		// ⌘B (**bold**), ⌘I (*italic*), ⇧⌘X (~~strike~~), ⌘E (`code`), ⇧⌘H (==highlight==)
+		var wrapDelim string
+		switch {
+		case k.Key == ui.KeyB && k.Mods == ui.Cmd:
+			wrapDelim = "**"
+		case k.Key == ui.KeyI && k.Mods == ui.Cmd:
+			wrapDelim = "*"
+		case k.Key == ui.KeyX && k.Mods == ui.Cmd|ui.Shift:
+			wrapDelim = "~~"
+		case k.Key == ui.KeyE && k.Mods == ui.Cmd:
+			wrapDelim = "`"
+		case k.Key == ui.KeyH && k.Mods == ui.Cmd|ui.Shift:
+			wrapDelim = "=="
+		}
+		if wrapDelim != "" {
+			live := k.Text()
+			selStart, selEnd := doc.EstimateLiveCaret(live)
+			next, _, _ := doc.ToggleWrapSelection(node.ID, live, selStart, selEnd, wrapDelim)
+			k.SetText(next)
+			return true
 		}
 
 		// Keyboard completion when typing inside an open [[query
@@ -626,60 +655,220 @@ func renderDueTag(c *ui.Context, m locales.Messages, due, today string, done boo
 	display.Tag(c, label, display.TagProps{Color: color, Variant: display.TagFilled})
 }
 
-// renderInlineTokens draws block text with styled [[Page]], external URL pills, #tag, `code`,
-// and ==highlight== pills. Returns (clickedPageTitle, clickedExternalURL).
+type inlineURLIconSpec struct {
+	siteKind    string
+	rawURL      string
+	faviconData []byte
+}
+
+// renderInlineTokens draws block text as a single continuous flowing ui.RichText paragraph
+// supporting headings (# / ## / ###), blockquotes (> ), **bold**, *italic*, ~~strike~~,
+// ==highlight==, `code`, #tag, clickable [[Page]] links, and clickable external URLs with
+// inline brand icons/favicons — wrapping naturally mid-sentence without forced line breaks.
+// Returns (clickedPageTitle, clickedExternalURL).
 func renderInlineTokens(c *ui.Context, s *app.State, content string, tk *theme.Tokens) (string, string) {
 	fs := bodyFontSize(s)
 	cs := codeFontSize(s)
-	tokens := parser.ParseInline(content)
-	if len(tokens) == 1 && tokens[0].Kind == parser.TokenText {
-		ui.Text(c, content).FontSize(fs).LineHeight(1.6).TextColor(tk.Text)
+
+	headingLevel, isQuote, body := parser.ParseLinePrefix(content)
+	lineHeight := float32(1.6)
+	baseWeight := 400
+	baseColor := tk.Text
+	switch headingLevel {
+	case 1:
+		fs += 6
+		lineHeight = 1.35
+		baseWeight = 700
+	case 2:
+		fs += 4
+		lineHeight = 1.4
+		baseWeight = 600
+	case 3:
+		fs += 2
+		lineHeight = 1.45
+		baseWeight = 600
+	}
+	if isQuote {
+		baseColor = tk.TextSecondary
+	}
+
+	tokens := parser.ParseInline(body)
+	if len(tokens) == 0 {
+		el := ui.Text(c, " ").FontSize(fs).LineHeight(lineHeight).TextColor(baseColor)
+		applyBodyFont(el, s)
 		return "", ""
 	}
 
 	linkClicked := ""
 	urlClicked := ""
-	ui.Row(c).Wrap().AlignItems(ui.Center).Gap(3).AlignSelf(ui.Stretch).Children(func() {
+
+	renderParagraph := func() {
+		if len(tokens) == 1 && tokens[0].Kind == parser.TokenText {
+			el := ui.Text(c, body).FontSize(fs).FontWeight(baseWeight).LineHeight(lineHeight).TextColor(baseColor)
+			applyBodyFont(el, s)
+			return
+		}
+
+		// Pre-index inline site icon rune offsets so DrawObjects paints each icon at its exact glyph position
+		// even if parts of the paragraph are clipped off-screen.
+		var iconByRune map[int]inlineURLIconSpec
+		runeOff := 0
+		type resolvedURL struct {
+			siteKind    string
+			displayText string
+			tooltip     string
+			faviconData []byte
+		}
+		urlInfo := map[int]resolvedURL{}
 		for i, tok := range tokens {
 			switch tok.Kind {
-			case parser.TokenText:
-				ui.Text(c.Key(i), tok.Text).FontSize(fs).LineHeight(1.6).TextColor(tk.Text)
+			case parser.TokenText, parser.TokenBold, parser.TokenItalic, parser.TokenStrike,
+				parser.TokenCode, parser.TokenHighlight, parser.TokenTag:
+				runeOff += utf8.RuneCountInString(tok.Text)
 			case parser.TokenPageLink:
 				label := tok.Text
 				if s.ShowBrackets {
 					label = "[[" + tok.Text + "]]"
 				}
-				pill := ui.ButtonBase(c.Key(i)).Label(tok.Text).Row().
-					Padding(0, 5).Radius(tk.BorderRadiusXS).
-					Background(tk.InfoFillTertiary).Cursor(ui.CursorPointer)
-				if pill.Hovered() {
-					pill.Background(tk.InfoFillSecondary)
-				}
-				pill.Children(func() {
-					ui.Text(c, label).FontSize(max(fs-1, 11)).FontWeight(500).TextColor(tk.Link)
-				})
-				if pill.Clicked() {
-					linkClicked = tok.Text
-				}
+				runeOff += utf8.RuneCountInString(label)
 			case parser.TokenURL:
-				if renderInlineURLPill(c.Key(i), s, tok.URL, tok.Text, tk) {
-					urlClicked = tok.URL
+				sk, dt, tip, fav := resolveInlineURLDisplay(s, tok.URL, tok.Text)
+				urlInfo[i] = resolvedURL{siteKind: sk, displayText: dt, tooltip: tip, faviconData: fav}
+				if iconByRune == nil {
+					iconByRune = map[int]inlineURLIconSpec{}
 				}
-			case parser.TokenTag:
-				ui.Row(c.Key(i)).Padding(0, 7).Radius(99).Background(tk.FillSecondary).Children(func() {
-					ui.Text(c, tok.Text).FontSize(max(fs-2, 11)).FontWeight(500).TextColor(tk.TextSecondary)
-				})
-			case parser.TokenCode:
-				ui.Row(c.Key(i)).Padding(0, 5).Radius(tk.BorderRadiusXS).Background(tk.FillTertiary).Children(func() {
-					codeEl := ui.Text(c, tok.Text).FontSize(cs).TextColor(tk.Text)
-					applyCodeFont(codeEl, s)
-				})
-			case parser.TokenHighlight:
-				ui.Row(c.Key(i)).Padding(0, 4).Radius(tk.BorderRadiusXS).Background(tk.WarningBg).Children(func() {
-					ui.Text(c, tok.Text).FontSize(fs).TextColor(tk.Text)
-				})
+				iconByRune[runeOff] = inlineURLIconSpec{siteKind: sk, rawURL: tok.URL, faviconData: fav}
+				// Matches the emitted "\uFFFC " + displayText + " ↗"
+				runeOff += 2 + utf8.RuneCountInString(dt) + 2
 			}
 		}
-	})
+
+		rt := ui.RichText(c).FontSize(fs).FontWeight(baseWeight).LineHeight(lineHeight).
+			TextColor(baseColor).AlignSelf(ui.Stretch)
+		applyBodyFont(rt, s)
+		if len(iconByRune) > 0 {
+			icons := iconByRune
+			rt.DrawObjects(func(p *ui.Painter, at int, r ui.Rect) {
+				if spec, ok := icons[at]; ok {
+					paintSiteIcon(p, spec.siteKind, spec.rawURL, spec.faviconData, r, tk)
+				}
+			})
+		}
+
+		rt.Children(func() {
+			for i, tok := range tokens {
+				switch tok.Kind {
+				case parser.TokenText:
+					ui.Text(c.Key(i), tok.Text)
+
+				case parser.TokenBold:
+					ui.RichText(c.Key(i), ui.Span{
+						Text:   tok.Text,
+						Weight: 700,
+					})
+
+				case parser.TokenItalic:
+					ui.RichText(c.Key(i), ui.Span{
+						Text:   tok.Text,
+						Italic: true,
+					})
+
+				case parser.TokenStrike:
+					ui.RichText(c.Key(i), ui.Span{
+						Text:          tok.Text,
+						Strikethrough: true,
+						Color:         tk.TextDescription,
+					})
+
+				case parser.TokenHighlight:
+					ui.RichText(c.Key(i), ui.Span{
+						Text:       tok.Text,
+						Background: tk.WarningBg,
+						Radius:     3,
+						PaddingX:   4,
+						PaddingY:   1,
+					})
+
+				case parser.TokenCode:
+					ui.RichText(c.Key(i), ui.Span{
+						Text:       tok.Text,
+						Font:       s.EffectiveCodeFont(),
+						Size:       cs,
+						Background: tk.FillTertiary,
+						Radius:     3,
+						PaddingX:   5,
+						PaddingY:   1,
+					})
+
+				case parser.TokenTag:
+					ui.RichText(c.Key(i), ui.Span{
+						Text:       tok.Text,
+						Size:       max(fs-1, 11),
+						Weight:     500,
+						Color:      tk.TextSecondary,
+						Background: tk.FillSecondary,
+						Radius:     4,
+						PaddingX:   6,
+						PaddingY:   1,
+					})
+
+				case parser.TokenPageLink:
+					label := tok.Text
+					if s.ShowBrackets {
+						label = "[[" + tok.Text + "]]"
+					}
+					el := ui.RichText(c.Key(i), ui.Span{
+						Text:       label,
+						Weight:     500,
+						Color:      tk.Link,
+						Background: tk.InfoFillTertiary,
+						Radius:     3,
+						PaddingX:   4,
+						PaddingY:   1,
+					}).Cursor(ui.CursorPointer)
+					if el.Clicked() {
+						linkClicked = tok.Text
+					}
+
+				case parser.TokenURL:
+					info := urlInfo[i]
+					iconSize := max(fs-1, 12)
+					el := ui.RichText(c.Key(i),
+						ui.Span{
+							Text:          "\uFFFC",
+							ObjectWidth:   iconSize,
+							ObjectHeight:  iconSize,
+							ObjectDescent: 2,
+						},
+						ui.Span{
+							Text:       " " + info.displayText + " ↗",
+							Size:       max(fs-1, 11),
+							Weight:     500,
+							Color:      tk.Text,
+							Background: tk.FillTertiary,
+							Radius:     4,
+							PaddingX:   5,
+							PaddingY:   1,
+						},
+					).Tooltip(info.tooltip).Cursor(ui.CursorPointer)
+					if el.Clicked() {
+						urlClicked = tok.URL
+					}
+				}
+			}
+		})
+	}
+
+	if isQuote {
+		ui.Row(c.Key("bq")).AlignSelf(ui.Stretch).AlignItems(ui.Stretch).Gap(10).Padding(2, 0).Children(func() {
+			ui.Box(c).Width(3).Shrink(0).Radius(2).Background(tk.Border)
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
+				renderParagraph()
+			})
+		})
+	} else {
+		renderParagraph()
+	}
+
 	return linkClicked, urlClicked
 }

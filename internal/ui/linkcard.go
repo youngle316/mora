@@ -44,14 +44,13 @@ func truncateText(s string, maxRunes int) string {
 	return string(r[:maxRunes-1]) + "…"
 }
 
-// renderInlineURLPill renders an external URL mixed inside prose as a compact, clickable pill.
-// Returns true if the pill was clicked this frame.
-func renderInlineURLPill(c *ui.Context, s *app.State, rawURL, customLabel string, tk *theme.Tokens) bool {
+func resolveInlineURLDisplay(s *app.State, rawURL, customLabel string) (siteKind, displayText, tooltip string, faviconData []byte) {
 	meta, hasMeta := s.LookupURLMeta(rawURL)
 	siteKind, shortLabel, domain := parser.SmartURLLabel(rawURL)
+	faviconData = meta.FaviconData
 
-	displayText := shortLabel
-	tooltip := rawURL
+	displayText = shortLabel
+	tooltip = rawURL
 	if customLabel != "" {
 		displayText = customLabel
 		tooltip = customLabel + "\n" + rawURL
@@ -63,6 +62,14 @@ func renderInlineURLPill(c *ui.Context, s *app.State, rawURL, customLabel string
 			tooltip = meta.Title + "\n" + rawURL
 		}
 	}
+	return siteKind, displayText, tooltip, faviconData
+}
+
+// renderInlineURLPill renders an external URL as a standalone clickable pill (used for
+// collapsed standalone URL lines and Page URL attributes).
+// Returns true if the pill was clicked this frame.
+func renderInlineURLPill(c *ui.Context, s *app.State, rawURL, customLabel string, tk *theme.Tokens) bool {
+	siteKind, displayText, tooltip, faviconData := resolveInlineURLDisplay(s, rawURL, customLabel)
 
 	pill := ui.ButtonBase(c).Label(displayText).Tooltip(tooltip).Row().
 		Padding(1, 6).Gap(4).AlignItems(ui.Center).
@@ -73,7 +80,7 @@ func renderInlineURLPill(c *ui.Context, s *app.State, rawURL, customLabel string
 		pill.Background(tk.FillSecondary).Border(1, tk.Border)
 	}
 	pill.Children(func() {
-		renderSiteIcon(c, siteKind, rawURL, meta.FaviconData, 12, tk)
+		renderSiteIcon(c, siteKind, rawURL, faviconData, 12, tk)
 		ui.Text(c, displayText).FontSize(max(bodyFontSize(s)-1, 11)).FontWeight(500).TextColor(tk.Text).SingleLine()
 		ui.Icon(c, lucide.ExternalLink()).FontSize(10).TextColor(tk.TextQuaternary).Shrink(0)
 	})

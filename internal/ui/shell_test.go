@@ -473,6 +473,44 @@ func TestSettingsUpdatesLifecycle(t *testing.T) {
 	}
 }
 
+func TestRichTextFormattingAndShortcuts(t *testing.T) {
+	s, tt := newTestShell(t)
+	today := s.TodayJournalTitle()
+	doc := s.OutlineForPage(today, true)
+
+	last := doc.Roots[len(doc.Roots)-1]
+	doc.RequestFocus(last.ID, -1)
+	settle(tt)
+
+	tt.Key(0, ui.KeyEnter)
+	settle(tt)
+	newID := doc.FocusedID
+	tt.Type("重点内容")
+	settle(tt)
+
+	// Select all and press Cmd+B -> wraps in **重点内容**
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(ui.Cmd, ui.KeyB)
+	settle(tt)
+	if got := doc.ByID[newID].Content; got != "**重点内容**" {
+		t.Fatalf("after Cmd+B, content = %q, want **重点内容**", got)
+	}
+
+	// Press Cmd+B again -> toggles bold OFF back to 重点内容
+	tt.Key(ui.Cmd, ui.KeyB)
+	settle(tt)
+	if got := doc.ByID[newID].Content; got != "重点内容" {
+		t.Fatalf("after 2nd Cmd+B, content = %q, want 重点内容", got)
+	}
+
+	// Press Cmd+Shift+H -> wraps in ==重点内容==
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyH)
+	settle(tt)
+	if got := doc.ByID[newID].Content; got != "==重点内容==" {
+		t.Fatalf("after Cmd+Shift+H, content = %q, want ==重点内容==", got)
+	}
+}
+
 func TestShellVisualSnapshots(t *testing.T) {
 	outDir := os.Getenv("MORA_SNAPSHOT_DIR")
 	if outDir == "" {
@@ -512,9 +550,11 @@ func TestShellVisualSnapshots(t *testing.T) {
 	ghURL := "https://github.com/lobehub/lobe-mygo"
 	blogURL := "https://sspai.com/post/99887"
 
-	_, _ = s.Store.InsertBlock(store.Block{PageID: page.ID, SortKey: "a1", Content: "早上刷到这篇讨论 " + xURL + "，顺手记到 [[Mora MVP 架构]] 里，也参考了 " + ghURL + " 和 " + blogURL + " 的设计。"})
-	_, _ = s.Store.InsertBlock(store.Block{PageID: page.ID, SortKey: "a2", Content: "今天看到 jiayuan 发的博客，就想着自己也实现一个自己的版本。\n" + xURL})
-	_, _ = s.Store.InsertBlock(store.Block{PageID: page.ID, SortKey: "a3", Content: ytURL + "\n看完之后感觉纯 Go 原生渲染的体验比预期顺滑很多。"})
+	_, _ = s.Store.InsertBlock(store.Block{PageID: page.ID, SortKey: "a0", Content: "## 今日想法与笔记"})
+	_, _ = s.Store.InsertBlock(store.Block{PageID: page.ID, SortKey: "a1", Content: "出租车司机说北大出来开出租车的是 ==“垃圾”==。在北京开出租的人形形色色的人都见过吧，怎么会说出这样的话呢，有一点 **特定台词** 和 *剪辑节奏* 的问题，~~其实没必要~~ 较真，用 `RichText` 顺流折行很自然。"})
+	_, _ = s.Store.InsertBlock(store.Block{PageID: page.ID, SortKey: "a2", Content: "> 好的大纲工具应该做到：输入时用纯文本，浏览时自动呈现排版、双链和外链预览。"})
+	_, _ = s.Store.InsertBlock(store.Block{PageID: page.ID, SortKey: "a3", Content: "早上刷到这篇讨论 " + xURL + "，顺手记到 [[Mora MVP 架构]] 里，也参考了 " + ghURL + " 和 " + blogURL + " 的设计。"})
+	_, _ = s.Store.InsertBlock(store.Block{PageID: page.ID, SortKey: "a4", Content: ytURL})
 
 	s.SetURLMeta(store.URLMeta{
 		URL:         xURL,
