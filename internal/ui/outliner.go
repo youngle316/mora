@@ -1,0 +1,572 @@
+package moraui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/choice"
+	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/theme"
+	"github.com/yanglele/mora/internal/app"
+	"github.com/yanglele/mora/internal/parser"
+	"github.com/yanglele/mora/locales"
+)
+
+// outlinerView renders a full dual-state interactive block tree for doc, supporting
+// Zoom In breadcrumbs and live [[ page autocomplete.
+func outlinerView(c *ui.Context, s *app.State, doc *app.OutlineDoc, pageTitle string, tk *theme.Tokens) {
+	if doc == nil {
+		return
+	}
+	m := tr(c, s)
+
+	ui.Column(c.Key("outliner-"+doc.PageID)).Gap(2).AlignItems(ui.Stretch).Children(func() {
+		// Zoom In breadcrumb bar when zoomed into a subtree
+		if doc.ZoomBlockID != "" {
+			chain := doc.BreadcrumbChain()
+			if len(chain) == 0 {
+				doc.ZoomBlockID = ""
+			} else {
+				renderZoomBreadcrumbs(c, m, doc, pageTitle, chain, tk)
+			}
+		}
+
+		// Render either full page roots or the zoomed subtree
+		if doc.ZoomBlockID != "" {
+			if zoomed := doc.ByID[doc.ZoomBlockID]; zoomed != nil {
+				renderBlockNode(c, s, doc, zoomed, tk)
+			}
+		} else {
+			for _, root := range doc.Roots {
+				renderBlockNode(c, s, doc, root, tk)
+			}
+		}
+
+		// Quiet clickable tail space below the tree
+		tail := ui.ButtonBase(c.Key("tail-"+doc.PageID)).Label(m.OutlinerContinue()).Row().Height(24).
+			Cursor(ui.CursorText)
+		if tail.Clicked() {
+			rows := doc.VisibleRows()
+			if len(rows) > 0 {
+				last := rows[len(rows)-1].Node
+				if last.Content == "" {
+					doc.RequestFocus(last.ID, 0)
+				} else {
+					_, _, _ = doc.SplitBlock(last.ID, last.Content, len([]rune(last.Content)))
+				}
+			}
+		}
+	})
+}
+
+func renderZoomBreadcrumbs(c *ui.Context, m locales.Messages, doc *app.OutlineDoc, pageTitle string, chain []*app.BlockNode, tk *theme.Tokens) {
+	ui.Row(c.Key("zoom-bc-"+doc.PageID)).Wrap().Gap(6).AlignItems(ui.Center).
+		Padding(6, 10).Margin(0, 0, 8, 0).Radius(tk.BorderRadiusSM).
+		Background(tk.BgContainerSecondary).Border(1, tk.BorderSecondary).Children(func() {
+		rootBtn := ui.ButtonBase(c.Key("bc-root")).Label(pageTitle).Row().Gap(4).AlignItems(ui.Center).
+			Padding(2, 6).Radius(tk.BorderRadiusXS).Cursor(ui.CursorPointer)
+		if rootBtn.Hovered() {
+			rootBtn.Background(tk.FillTertiary)
+		}
+		rootBtn.Children(func() {
+			ui.Icon(c, lucide.FileText()).FontSize(12).TextColor(tk.TextDescription)
+			ui.Text(c, pageTitle).FontSize(12).FontWeight(500).TextColor(tk.Link)
+		})
+		if rootBtn.Clicked() {
+			doc.ZoomBlockID = ""
+		}
+
+		for i, n := range chain {
+			ui.Text(c.Key("sep-"+n.ID), "›").FontSize(12).TextColor(tk.TextQuaternary)
+			label := strings.TrimSpace(n.Content)
+			if label == "" {
+				label = m.OutlinerEmptyBlock()
+			}
+			runes := []rune(label)
+			if len(runes) > 22 {
+				label = string(runes[:22]) + "…"
+			}
+			isLast := i == len(chain)-1
+			if isLast {
+				ui.Text(c.Key("bc-last-"+n.ID), label).FontSize(12).FontWeight(600).TextColor(tk.Text)
+			} else {
+				btn := ui.ButtonBase(c.Key("bc-"+n.ID)).Label(label).Row().
+					Padding(2, 6).Radius(tk.BorderRadiusXS).Cursor(ui.CursorPointer)
+				if btn.Hovered() {
+					btn.Background(tk.FillTertiary)
+				}
+				btn.Children(func() {
+					ui.Text(c, label).FontSize(12).TextColor(tk.TextSecondary)
+				})
+				if btn.Clicked() {
+					doc.ZoomBlockID = n.ID
+				}
+			}
+		}
+	})
+}
+
+func renderBlockNode(c *ui.Context, s *app.State, doc *app.OutlineDoc, node *app.BlockNode, tk *theme.Tokens) {
+	isEditing := doc.FocusedID == node.ID
+	hasChildren := len(node.Children) > 0
+
+	ui.Column(c.Key("node-"+node.ID)).AlignItems(ui.Stretch).Children(func() {
+		row := ui.Row(c.Key("row-"+node.ID)).Gap(6).AlignItems(ui.Start).
+			Padding(3, 6, 3, 2).Radius(tk.BorderRadiusSM)
+		if isEditing {
+			row.Background(tk.FillTertiary)
+		} else if row.Hovered() {
+			row.Background(tk.FillQuaternary)
+		}
+
+		row.Children(func() {
+			// Bullet dot (single click collapses/expands, double click zooms into subtree)
+			m := tr(c, s)
+			bulletLabel := m.OutlinerCollapseBlock()
+			if node.Collapsed {
+				bulletLabel = m.OutlinerExpandBlock()
+			}
+			bullet := ui.ButtonBase(c.Key("bul-"+node.ID)).Label(bulletLabel).Row().
+				Size(20, 22).Shrink(0).Center().Radius(10).Cursor(ui.CursorPointer)
+			hovered := bullet.Hovered()
+			bullet.Children(func() {
+				dotColor := tk.TextDescription
+				if hovered || isEditing || (hasChildren && node.Collapsed) {
+					dotColor = tk.Text
+				}
+				if hasChildren && node.Collapsed {
+					ui.Row(c).Size(14, 14).Center().Radius(7).Background(tk.FillSecondary).Children(func() {
+						ui.Box(c).Size(5, 5).Radius(3).Background(dotColor)
+					})
+				} else {
+					size := float32(5)
+					if hovered {
+						size = 6
+					}
+					ui.Box(c).Size(size, size).Radius(size / 2).Background(dotColor)
+				}
+			})
+			if bullet.DoubleClicked() {
+				doc.ZoomBlockID = node.ID
+				_ = doc.SetCollapsed(node.ID, false)
+			} else if bullet.Clicked() {
+				if hasChildren {
+					_ = doc.ToggleCollapse(node.ID)
+				} else {
+					doc.RequestFocus(node.ID, -1)
+				}
+			}
+
+			// Dual-state content area
+			if isEditing {
+				renderEditingBlock(c, s, doc, node, tk)
+			} else {
+				renderDisplayBlock(c, s, doc, node, tk)
+			}
+		})
+
+		// Live [[ page autocomplete suggestion panel directly below the editing row
+		if isEditing {
+			if query, openRune, active := parser.ActiveWikiQuery(node.Content, doc.LastSelEnd); active {
+				renderWikiAutocomplete(c, s, doc, node, query, openRune, doc.LastSelEnd, tk)
+			}
+		}
+
+		// Indented children with subtle vertical guide rail
+		if hasChildren && !node.Collapsed {
+			ui.Row(c.Key("ch-"+node.ID)).AlignItems(ui.Stretch).Margin(0, 0, 0, 11).Children(func() {
+				ui.Box(c).Width(1).Shrink(0).Background(tk.BorderSecondary).Margin(2, 0, 4, 0)
+				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(0, 0, 0, 13).Gap(2).AlignItems(ui.Stretch).Children(func() {
+					for _, child := range node.Children {
+						renderBlockNode(c, s, doc, child, tk)
+					}
+				})
+			})
+		}
+	})
+}
+
+func renderWikiAutocomplete(c *ui.Context, s *app.State, doc *app.OutlineDoc, node *app.BlockNode, query string, openRune, caretRune int, tk *theme.Tokens) {
+	m := tr(c, s)
+	matches := s.FilterPages(query)
+	if len(matches) > 6 {
+		matches = matches[:6]
+	}
+	trimmed := strings.TrimSpace(query)
+	exactExists := false
+	for _, p := range matches {
+		if strings.EqualFold(p.Title, trimmed) {
+			exactExists = true
+			break
+		}
+	}
+
+	ui.Column(c.Key("ac-"+node.ID)).Margin(4, 0, 6, 26).Padding(6).Gap(2).
+		Width(340).MaxWidthPercent(90).Radius(tk.BorderRadius).
+		Background(tk.BgElevated).Border(1, tk.Border).Children(func() {
+		ui.Row(c).Padding(2, 8, 4, 8).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+			ui.Text(c, m.OutlinerLinkToPage()).FontSize(11).FontWeight(600).TextColor(tk.TextDescription)
+		})
+		for _, p := range matches {
+			row := ui.ButtonBase(c.Key("ac-item-"+p.ID)).Label(p.Title).Row().Height(30).Padding(0, 8).
+				AlignItems(ui.Center).Justify(ui.SpaceBetween).Radius(tk.BorderRadiusSM).Cursor(ui.CursorPointer)
+			if row.Hovered() {
+				row.Background(tk.FillTertiary)
+			}
+			row.Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					icon := lucide.FileText()
+					if p.IsJournal {
+						icon = lucide.Calendar()
+					}
+					ui.Icon(c, icon).FontSize(13).TextColor(tk.TextDescription)
+					ui.Text(c, p.Title).FontSize(13).TextColor(tk.Text).SingleLine()
+				})
+				if n := s.BacklinkCounts[p.ID]; n > 0 {
+					ui.Text(c, fmt.Sprintf("%d", n)).FontSize(11).TextColor(tk.TextDescription)
+				}
+			})
+			if row.Clicked() {
+				doc.ApplyWikiCompletion(node.ID, node.Content, openRune, caretRune, p.Title)
+			}
+		}
+		if trimmed != "" && !exactExists {
+			createLabel := m.OutlinerCreateAndLink(trimmed)
+			createRow := ui.ButtonBase(c.Key("ac-new")).Label(createLabel).Row().Height(30).Padding(0, 8).
+				Gap(6).AlignItems(ui.Center).Justify(ui.Start).Radius(tk.BorderRadiusSM).Cursor(ui.CursorPointer)
+			if createRow.Hovered() {
+				createRow.Background(tk.FillTertiary)
+			}
+			createRow.Children(func() {
+				ui.Icon(c, lucide.Plus()).FontSize(13).TextColor(tk.Link)
+				ui.Text(c, createLabel).FontSize(13).TextColor(tk.Link).SingleLine()
+			})
+			if createRow.Clicked() {
+				doc.ApplyWikiCompletion(node.ID, node.Content, openRune, caretRune, trimmed)
+			}
+		}
+	})
+}
+
+func renderEditingBlock(c *ui.Context, s *app.State, doc *app.OutlineDoc, node *app.BlockNode, tk *theme.Tokens) {
+	in := ui.TextAreaBase(c.Key("ed-"+node.ID), &node.Content).
+		Lines(1, 50).
+		Grow(1).Basis(0).MinWidth(0).
+		FontSize(bodyFontSize(s)).LineHeight(1.6).
+		TextColor(tk.Text).CaretColor(tk.Primary).
+		FocusRing(false)
+	applyBodyFont(in, s)
+
+	if doc.PendingFocusID == node.ID {
+		in.Focus()
+		caret := doc.PendingCaret
+		rlen := len([]rune(node.Content))
+		if caret < 0 || caret > rlen {
+			caret = rlen
+		}
+		in.SetTextSelection(caret, caret)
+		doc.PendingFocusID = ""
+		doc.LastSelStart, doc.LastSelEnd = caret, caret
+		doc.LastFocusedText = node.Content
+	}
+
+	if in.Changed() {
+		if doc.Store != nil {
+			_ = doc.Store.UpdateBlockContent(node.ID, node.Content)
+			if doc.OnLinksChanged != nil {
+				doc.OnLinksChanged()
+			}
+		}
+	}
+
+	if in.Focused() {
+		doc.LastSelStart, doc.LastSelEnd = in.TextSelection()
+		doc.LastFocusedText = node.Content
+	} else if in.FocusLeft() && doc.PendingFocusID == "" && doc.FocusedID == node.ID {
+		if doc.Store != nil {
+			_ = doc.Store.UpdateBlockContent(node.ID, node.Content)
+			if doc.OnLinksChanged != nil {
+				doc.OnLinksChanged()
+			}
+		}
+		doc.FocusedID = ""
+	}
+
+	in.OnTextKey(func(k ui.TextKey) bool {
+		// Keyboard completion when typing inside an open [[query
+		if k.Key == ui.KeyTab && k.Mods == 0 {
+			live := k.Text()
+			_, selEnd := doc.EstimateLiveCaret(live)
+			if q, openRune, active := parser.ActiveWikiQuery(live, selEnd); active {
+				matches := s.FilterPages(q)
+				target := strings.TrimSpace(q)
+				if len(matches) > 0 {
+					target = matches[0].Title
+				}
+				if target != "" {
+					next, _ := doc.ApplyWikiCompletion(node.ID, live, openRune, selEnd, target)
+					k.SetText(next)
+					return true
+				}
+			}
+		}
+
+		switch k.Key {
+		case ui.KeyEnter:
+			if k.Mods != 0 {
+				return false // Shift+Enter inserts a soft newline inside the block
+			}
+			live := k.Text()
+			selStart, selEnd := doc.EstimateLiveCaret(live)
+			if selStart != selEnd {
+				runes := []rune(live)
+				live = string(runes[:selStart]) + string(runes[selEnd:])
+			}
+			newID, _, err := doc.SplitBlock(node.ID, live, selStart)
+			if err != nil {
+				return true
+			}
+			if cur := doc.ByID[node.ID]; cur != nil {
+				k.SetText(cur.Content)
+			}
+			_ = newID
+			return true
+
+		case ui.KeyTab:
+			if k.Mods == ui.Shift {
+				if doc.OutdentBlock(node.ID, k.Text()) {
+					selStart, _ := doc.EstimateLiveCaret(k.Text())
+					doc.RequestFocus(node.ID, selStart)
+				}
+				return true
+			}
+			if k.Mods == 0 {
+				if doc.IndentBlock(node.ID, k.Text()) {
+					selStart, _ := doc.EstimateLiveCaret(k.Text())
+					doc.RequestFocus(node.ID, selStart)
+				}
+				return true
+			}
+
+		case ui.KeyBackspace:
+			if k.Mods != 0 {
+				return false
+			}
+			live := k.Text()
+			selStart, selEnd := doc.EstimateLiveCaret(live)
+			if selStart == 0 && selEnd == 0 {
+				if prevID, caret, ok := doc.BackspaceAtStart(node.ID, live); ok {
+					doc.RequestFocus(prevID, caret)
+					return true
+				}
+			}
+
+		case ui.KeyUp:
+			if k.Mods == ui.Cmd {
+				_ = doc.SetCollapsed(node.ID, true)
+				return true
+			}
+			if k.Mods == 0 {
+				live := k.Text()
+				selStart, _ := doc.EstimateLiveCaret(live)
+				runes := []rune(live)
+				before := string(runes[:min(selStart, len(runes))])
+				if !strings.ContainsRune(before, '\n') {
+					if prevID := doc.PrevVisible(node.ID); prevID != "" {
+						_ = doc.SaveContent(node.ID, live)
+						doc.RequestFocus(prevID, -1)
+						return true
+					}
+				}
+			}
+
+		case ui.KeyDown:
+			if k.Mods == ui.Cmd {
+				_ = doc.SetCollapsed(node.ID, false)
+				return true
+			}
+			if k.Mods == 0 {
+				live := k.Text()
+				_, selEnd := doc.EstimateLiveCaret(live)
+				runes := []rune(live)
+				after := string(runes[min(selEnd, len(runes)):])
+				if !strings.ContainsRune(after, '\n') {
+					if nextID := doc.NextVisible(node.ID); nextID != "" {
+						_ = doc.SaveContent(node.ID, live)
+						doc.RequestFocus(nextID, 0)
+						return true
+					}
+				}
+			}
+
+		case ui.KeyEscape:
+			_ = doc.SaveContent(node.ID, k.Text())
+			doc.FocusedID = ""
+			return true
+		}
+		return false
+	})
+}
+
+func renderDisplayBlock(c *ui.Context, s *app.State, doc *app.OutlineDoc, node *app.BlockNode, tk *theme.Tokens) {
+	m := tr(c, s)
+	meta := parser.ParseBlockTask(node.Content, time.Now())
+
+	if meta.IsTask {
+		checked := meta.Status == "done"
+		prevChecked := checked
+		ui.Row(c.Key("trow-"+node.ID)).Grow(1).Basis(0).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
+			choice.Checkbox(c.Key("chk-"+node.ID), &checked, "", choice.CheckboxProps{}).Label(meta.Title)
+
+			box := ui.ButtonBase(c.Key("disp-"+node.ID)).Label(m.OutlinerEditTask()).Row().
+				Grow(1).Basis(0).MinWidth(0).MinHeight(22).Gap(6).
+				AlignItems(ui.Center).Justify(ui.Start).Cursor(ui.CursorText)
+			linkClicked := ""
+			box.Children(func() {
+				ui.Column(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
+					if checked {
+						ui.Text(c, meta.Title).FontSize(bodyFontSize(s)).LineHeight(1.6).TextColor(tk.TextDescription)
+					} else {
+						linkClicked = renderInlineTokens(c, s, meta.Title, tk)
+					}
+				})
+				if meta.Priority > 0 {
+					renderPriorityTag(c, meta.Priority)
+				}
+				if meta.Due != "" {
+					renderDueTag(c, m, meta.Due, s.TodayJournalTitle(), checked)
+				}
+			})
+			if linkClicked != "" {
+				s.OpenOrCreatePage(linkClicked)
+			} else if box.Clicked() {
+				doc.RequestFocus(node.ID, -1)
+			}
+		})
+		if checked != prevChecked {
+			s.ToggleTaskBlock(node.ID, node.PageID)
+		}
+		return
+	}
+
+	box := ui.ButtonBase(c.Key("disp-"+node.ID)).Label(m.OutlinerEditBlock()).Row().
+		Grow(1).Basis(0).MinWidth(0).MinHeight(22).
+		AlignItems(ui.Center).Justify(ui.Start).Cursor(ui.CursorText)
+
+	linkClicked := ""
+	box.Children(func() {
+		ui.Column(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
+			if node.Content == "" {
+				if len(doc.Roots) == 1 && len(node.Children) == 0 {
+					ui.Text(c, m.OutlinerEmptyPlaceholder()).FontSize(bodyFontSize(s)).LineHeight(1.6).TextColor(tk.TextQuaternary)
+				} else {
+					ui.Text(c, " ").FontSize(bodyFontSize(s)).LineHeight(1.6)
+				}
+				return
+			}
+			linkClicked = renderInlineTokens(c, s, node.Content, tk)
+		})
+	})
+
+	if linkClicked != "" {
+		s.OpenOrCreatePage(linkClicked)
+		return
+	}
+	if box.Clicked() {
+		doc.RequestFocus(node.ID, -1)
+	}
+}
+
+func renderPriorityTag(c *ui.Context, prio int) {
+	switch prio {
+	case 1:
+		display.Tag(c, "P1", display.TagProps{Color: display.TagError, Variant: display.TagFilled})
+	case 2:
+		display.Tag(c, "P2", display.TagProps{Color: display.TagWarning, Variant: display.TagFilled})
+	case 3:
+		display.Tag(c, "P3", display.TagProps{Color: display.TagInfo, Variant: display.TagFilled})
+	}
+}
+
+func renderDueTag(c *ui.Context, m locales.Messages, due, today string, done bool) {
+	if due == "" {
+		return
+	}
+	label := due
+	color := display.TagGray
+	switch {
+	case !done && due < today:
+		short := due
+		if len(due) >= 10 {
+			short = due[5:]
+		}
+		label = m.TasksOverdueDue(short)
+		color = display.TagError
+	case due == today:
+		label = m.Today()
+		if !done {
+			color = display.TagInfo
+		}
+	default:
+		if len(due) >= 10 {
+			label = due[5:]
+		}
+	}
+	display.Tag(c, label, display.TagProps{Color: color, Variant: display.TagFilled})
+}
+
+// renderInlineTokens draws block text with styled [[Page]], #tag, `code`, and ==highlight== pills.
+// Returns the clicked page link title if a [[Page]] pill was clicked this frame.
+func renderInlineTokens(c *ui.Context, s *app.State, content string, tk *theme.Tokens) string {
+	fs := bodyFontSize(s)
+	cs := codeFontSize(s)
+	tokens := parser.ParseInline(content)
+	if len(tokens) == 1 && tokens[0].Kind == parser.TokenText {
+		ui.Text(c, content).FontSize(fs).LineHeight(1.6).TextColor(tk.Text)
+		return ""
+	}
+
+	linkClicked := ""
+	ui.Row(c).Wrap().AlignItems(ui.Center).Gap(2).AlignSelf(ui.Stretch).Children(func() {
+		for i, tok := range tokens {
+			switch tok.Kind {
+			case parser.TokenText:
+				ui.Text(c.Key(i), tok.Text).FontSize(fs).LineHeight(1.6).TextColor(tk.Text)
+			case parser.TokenPageLink:
+				label := tok.Text
+				if s.ShowBrackets {
+					label = "[[" + tok.Text + "]]"
+				}
+				pill := ui.ButtonBase(c.Key(i)).Label(tok.Text).Row().
+					Padding(0, 5).Radius(tk.BorderRadiusXS).
+					Background(tk.InfoFillTertiary).Cursor(ui.CursorPointer)
+				if pill.Hovered() {
+					pill.Background(tk.InfoFillSecondary)
+				}
+				pill.Children(func() {
+					ui.Text(c, label).FontSize(max(fs-1, 11)).FontWeight(500).TextColor(tk.Link)
+				})
+				if pill.Clicked() {
+					linkClicked = tok.Text
+				}
+			case parser.TokenTag:
+				ui.Row(c.Key(i)).Padding(0, 7).Radius(99).Background(tk.FillSecondary).Children(func() {
+					ui.Text(c, tok.Text).FontSize(max(fs-2, 11)).FontWeight(500).TextColor(tk.TextSecondary)
+				})
+			case parser.TokenCode:
+				ui.Row(c.Key(i)).Padding(0, 5).Radius(tk.BorderRadiusXS).Background(tk.FillTertiary).Children(func() {
+					codeEl := ui.Text(c, tok.Text).FontSize(cs).TextColor(tk.Text)
+					applyCodeFont(codeEl, s)
+				})
+			case parser.TokenHighlight:
+				ui.Row(c.Key(i)).Padding(0, 4).Radius(tk.BorderRadiusXS).Background(tk.WarningBg).Children(func() {
+					ui.Text(c, tok.Text).FontSize(fs).TextColor(tk.Text)
+				})
+			}
+		}
+	})
+	return linkClicked
+}

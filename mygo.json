@@ -1,0 +1,21 @@
+{
+  "name": "Mora",
+  "slug": "mora",
+  "identifier": "com.youngle316.mora",
+  "version": "0.1.0",
+  "main": "./cmd/mora",
+  "out": "build",
+  "icon": "resources/icon.png",
+  "i18n": {
+    "dir": "locales",
+    "source": "en"
+  },
+  "updates": {
+    "publicKey": "ubN+gKR3D88B2lDbA9Tc3zAZGdkYRW0d3g9cVTr3QII=",
+    "github": "youngle316/mora"
+  },
+  "macos": {
+    "minimumSystemVersion": "13.0",
+    "signingIdentity": "Apple Development: youngle316@gmail.com (K542289BP9)"
+  }
+}

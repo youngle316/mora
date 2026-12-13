@@ -1,0 +1,18 @@
+# Binaries & build artifacts
+/mora
+/bin/
+/build/
+/.mygo/
+*.app/
+*.dmg
+
+# Local SQLite database files
+*.db
+*.db-wal
+*.db-shm
+
+# Local tools & IDE
+.artideck/
+.DS_Store
+.idea/
+.vscode/

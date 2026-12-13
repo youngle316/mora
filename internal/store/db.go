@@ -1,0 +1,355 @@
+package store
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// Page represents a journal day or regular wiki page in Mora.
+type Page struct {
+	ID         string
+	Title      string
+	IsJournal  bool
+	JournalDay string
+	IsFavorite bool
+	LastViewed int64
+	CreatedAt  int64
+	UpdatedAt  int64
+}
+
+// Store wraps the local pure-Go SQLite database.
+type Store struct {
+	db   *sql.DB
+	path string
+}
+
+// DefaultDBPath returns ~/.mora/mora.db and creates the parent directory if needed.
+func DefaultDBPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve home dir: %w", err)
+	}
+	dir := filepath.Join(home, ".mora")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("create data dir: %w", err)
+	}
+	return filepath.Join(dir, "mora.db"), nil
+}
+
+// Open opens (or creates) the SQLite database at path, configures WAL + FKs, and runs migrations.
+func Open(path string) (*Store, error) {
+	if path != ":memory:" {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, fmt.Errorf("create db parent dir: %w", err)
+		}
+	}
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	// SQLite handles concurrent writers best with a single connection pool writer.
+	db.SetMaxOpenConns(1)
+
+	pragmas := []string{
+		`PRAGMA journal_mode = WAL;`,
+		`PRAGMA foreign_keys = ON;`,
+		`PRAGMA busy_timeout = 5000;`,
+		`PRAGMA synchronous = NORMAL;`,
+	}
+	for _, p := range pragmas {
+		if _, err := db.Exec(p); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("exec %q: %w", p, err)
+		}
+	}
+
+	s := &Store{db: db, path: path}
+	if err := s.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Close closes the underlying SQLite connection.
+func (s *Store) Close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+// Path returns the filesystem path of the database.
+func (s *Store) Path() string { return s.path }
+
+const schemaSQL = `
+CREATE TABLE IF NOT EXISTS pages (
+  id          TEXT PRIMARY KEY,
+  title       TEXT NOT NULL UNIQUE,
+  is_journal  INTEGER NOT NULL DEFAULT 0,
+  journal_day TEXT,
+  is_favorite INTEGER NOT NULL DEFAULT 0,
+  last_viewed INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS blocks (
+  id          TEXT PRIMARY KEY,
+  page_id     TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+  parent_id   TEXT REFERENCES blocks(id) ON DELETE CASCADE,
+  sort_key    TEXT NOT NULL,
+  content     TEXT NOT NULL DEFAULT '',
+  collapsed   INTEGER NOT NULL DEFAULT 0,
+  task_status TEXT,
+  task_prio   INTEGER,
+  task_due    TEXT,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_blocks_tree ON blocks(page_id, parent_id, sort_key);
+CREATE INDEX IF NOT EXISTS idx_blocks_tasks ON blocks(task_status, task_due, task_prio)
+  WHERE task_status IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS page_attributes (
+  id          TEXT PRIMARY KEY,
+  page_id     TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+  attr_key    TEXT NOT NULL,
+  attr_type   TEXT NOT NULL DEFAULT 'text',
+  attr_value  TEXT NOT NULL DEFAULT '',
+  sort_order  INTEGER NOT NULL DEFAULT 0,
+  updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_attr_key_usage ON page_attributes(attr_key);
+
+CREATE TABLE IF NOT EXISTS links (
+  id              TEXT PRIMARY KEY,
+  source_page_id  TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+  source_block_id TEXT REFERENCES blocks(id) ON DELETE CASCADE,
+  via_attribute   TEXT,
+  target_page_id  TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+  created_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_links_target ON links(target_page_id, source_page_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS blocks_fts USING fts5(
+  block_id UNINDEXED,
+  page_id UNINDEXED,
+  content,
+  tokenize = 'trigram'
+);
+
+CREATE TABLE IF NOT EXISTS app_prefs (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+`
+
+func (s *Store) migrate() error {
+	if _, err := s.db.Exec(schemaSQL); err != nil {
+		return fmt.Errorf("migrate schema: %w", err)
+	}
+	if err := s.ensureInitialPages(); err != nil {
+		return err
+	}
+	return s.backfillLinksIfEmpty()
+}
+
+func (s *Store) ensureInitialPages() error {
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pages`).Scan(&count); err != nil {
+		return fmt.Errorf("count pages: %w", err)
+	}
+	if count > 0 {
+		return nil
+	}
+
+	now := time.Now()
+	ts := now.UnixMilli()
+	today := now.Format("2006-01-02")
+	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
+
+	seedPages := []struct {
+		id         string
+		title      string
+		isJournal  int
+		journalDay any
+		isFav      int
+	}{
+		{id: "page-journal-" + today, title: today, isJournal: 1, journalDay: today, isFav: 0},
+		{id: "page-journal-" + yesterday, title: yesterday, isJournal: 1, journalDay: yesterday, isFav: 0},
+		{id: "page-welcome", title: "Mora 使用指南", isJournal: 0, journalDay: nil, isFav: 1},
+		{id: "page-mvp", title: "Mora MVP 架构", isJournal: 0, journalDay: nil, isFav: 1},
+	}
+
+	for _, p := range seedPages {
+		_, err := s.db.Exec(
+			`INSERT OR IGNORE INTO pages (id, title, is_journal, journal_day, is_favorite, last_viewed, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			p.id, p.title, p.isJournal, p.journalDay, p.isFav, ts, ts, ts,
+		)
+		if err != nil {
+			return fmt.Errorf("seed page %q: %w", p.title, err)
+		}
+	}
+
+	// Seed starter outliner blocks for today's journal and welcome guide.
+	journalID := "page-journal-" + today
+	k1 := KeyBetween("", "")
+	k2 := KeyBetween(k1, "")
+	k3 := KeyBetween(k2, "")
+	b1, err := s.InsertBlock(Block{
+		PageID:  journalID,
+		SortKey: k1,
+		Content: "欢迎来到 Mora —— 点击任意行即可开始编辑大纲，所有改动自动写入本地 SQLite。",
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := s.InsertBlock(Block{
+		PageID:   journalID,
+		ParentID: b1.ID,
+		SortKey:  KeyBetween("", ""),
+		Content:  "试试快捷键：Enter 拆分/新建块、Tab 缩进、Shift+Tab 反缩进、↑/↓ 跨块移动、点击圆点折叠子块。",
+	}); err != nil {
+		return err
+	}
+	if _, err := s.InsertBlock(Block{
+		PageID:  journalID,
+		SortKey: k2,
+		Content: "支持 [[Mora MVP 架构]] 等双链胶囊与 #mvp 标签高亮，点击胶囊可直达页面并查看底部反链区。",
+	}); err != nil {
+		return err
+	}
+	if _, err := s.InsertBlock(Block{
+		PageID:  journalID,
+		SortKey: k3,
+		Content: "TODO 试用 [[Mora MVP 架构]] 页面属性与 Tasks 任务视图 p1 " + today,
+	}); err != nil {
+		return err
+	}
+
+	yID := "page-journal-" + yesterday
+	if _, err := s.InsertBlock(Block{
+		PageID:  yID,
+		SortKey: KeyBetween("", ""),
+		Content: "确定 [[Mora MVP 架构]]：采用纯 Go 原生 GPU UI（MyGo + Lobe MyGo）与无 CGO SQLite。",
+	}); err != nil {
+		return err
+	}
+	if _, err := s.InsertBlock(Block{
+		PageID:  yID,
+		SortKey: KeyBetween(KeyBetween("", ""), ""),
+		Content: "查看 [[Mora 使用指南]] 了解快捷键与双链反查用法。#journal",
+	}); err != nil {
+		return err
+	}
+
+	g1, err := s.InsertBlock(Block{
+		PageID:  "page-welcome",
+		SortKey: KeyBetween("", ""),
+		Content: "Mora 是一个基于 MyGo + Lobe MyGo + SQLite 的纯 Go 原生双链大纲笔记软件。",
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := s.InsertBlock(Block{
+		PageID:   "page-welcome",
+		ParentID: g1.ID,
+		SortKey:  KeyBetween("", ""),
+		Content:  "按 ⌘K 可随时呼出全局搜索浮层；点击右上角 + 创建新页面。",
+	}); err != nil {
+		return err
+	}
+
+	if _, err := s.InsertBlock(Block{
+		PageID:  "page-mvp",
+		SortKey: KeyBetween("", ""),
+		Content: "MVP 闭环已就绪：Journals 日记流 + 双链反链 + 结构化属性 + Tasks + ⌘K 搜索。",
+	}); err != nil {
+		return err
+	}
+	if _, err := s.InsertBlock(Block{
+		PageID:  "page-mvp",
+		SortKey: KeyBetween(KeyBetween("", ""), ""),
+		Content: "TODO 整理 Phase 4 进阶计划（右侧栏分屏、Hover Preview、同步） p2 " + now.AddDate(0, 0, 3).Format("2006-01-02"),
+	}); err != nil {
+		return err
+	}
+
+	// Seed structured attributes on Mora MVP 架构 & Mora 使用指南 (with via_attribute link!)
+	seedAttrs := []PageAttribute{
+		{PageID: "page-mvp", Key: "Type", Type: "select", Value: "Architecture"},
+		{PageID: "page-mvp", Key: "Status", Type: "select", Value: "Active"},
+		{PageID: "page-mvp", Key: "Date", Type: "date", Value: today},
+		{PageID: "page-mvp", Key: "URL", Type: "url", Value: "https://github.com/lobehub/lobe-mygo"},
+		{PageID: "page-welcome", Key: "Type", Type: "select", Value: "Guide"},
+		{PageID: "page-welcome", Key: "Related", Type: "page_ref", Value: "[[Mora MVP 架构]]"},
+	}
+	for _, a := range seedAttrs {
+		if _, err := s.UpsertPageAttribute(a); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ListPages returns all pages ordered by updated_at desc.
+func (s *Store) ListPages() ([]Page, error) {
+	rows, err := s.db.Query(`
+		SELECT id, title, is_journal, COALESCE(journal_day, ''), is_favorite, last_viewed, created_at, updated_at
+		FROM pages
+		ORDER BY updated_at DESC, title ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Page
+	for rows.Next() {
+		var p Page
+		var isJ, isFav int
+		if err := rows.Scan(&p.ID, &p.Title, &isJ, &p.JournalDay, &isFav, &p.LastViewed, &p.CreatedAt, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		p.IsJournal = isJ != 0
+		p.IsFavorite = isFav != 0
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// CreatePage inserts a new non-journal page and returns it.
+func (s *Store) CreatePage(title string) (Page, error) {
+	now := time.Now().UnixMilli()
+	id := fmt.Sprintf("page-%d", now)
+	_, err := s.db.Exec(
+		`INSERT INTO pages (id, title, is_journal, is_favorite, last_viewed, created_at, updated_at)
+		 VALUES (?, ?, 0, 0, ?, ?, ?)`,
+		id, title, now, now, now,
+	)
+	if err != nil {
+		return Page{}, err
+	}
+	return Page{
+		ID:         id,
+		Title:      title,
+		LastViewed: now,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}, nil
+}
+
+// JournalMode returns the active SQLite journal_mode (e.g. "wal").
+func (s *Store) JournalMode() (string, error) {
+	var mode string
+	err := s.db.QueryRow(`PRAGMA journal_mode;`).Scan(&mode)
+	return mode, err
+}

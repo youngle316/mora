@@ -1,0 +1,102 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 builds the universal macOS app, signs it with
+# the Apple Development certificate, signs its update with the updater key,
+# and publishes the GitHub release, from which installed apps update.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check tag, version, and release config
+        run: |
+          version="$(jq -r '.version // empty' mygo.json)"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not match v$version in mygo.json"
+            exit 1
+          fi
+          grep -q "^## $version\$" CHANGELOG.md || {
+            echo "::error::CHANGELOG.md has no '## $version' section"
+            exit 1
+          }
+          pub_key="$(jq -r '.updates.publicKey // empty' mygo.json)"
+          [ -n "$pub_key" ] || {
+            echo "::error::Set updates.publicKey in mygo.json (run 'go tool mygo keygen')"
+            exit 1
+          }
+          identity="$(jq -r '.macos.signingIdentity // empty' mygo.json)"
+          [ -n "$identity" ] && [ "$identity" != "-" ] || {
+            echo "::error::Set macos.signingIdentity in mygo.json"
+            exit 1
+          }
+          echo "SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Run tests
+        run: go test -count=1 ./...
+
+      - name: Import signing certificate
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(openssl rand -base64 24)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          curl -fsSL https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer -o "$RUNNER_TEMP/wwdr.cer"
+          security import "$RUNNER_TEMP/wwdr.cer" -k "$keychain" || true
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain
+          security find-identity -v -p codesigning "$keychain"
+          security find-identity -v -p codesigning "$keychain" | grep -qF "\"$SIGNING_IDENTITY\"" || {
+            echo "::error::The certificate in MACOS_CERTIFICATE is not \"$SIGNING_IDENTITY\""
+            exit 1
+          }
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v h="## $version" '$0 == h { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+              --title "Mora $version" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+
+      - name: Build, sign, and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: go tool mygo build -platform darwin/universal -upload
+
+      - name: Verify signature
+        run: |
+          app="$(ls -d build/*/Mora.app | head -1)"
+          codesign --verify --deep --strict "$app"
+          codesign -dvv "$app" 2>&1 | grep -F "Authority=$SIGNING_IDENTITY"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest
