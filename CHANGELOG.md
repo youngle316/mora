@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4
+
+- Unified inline external link pills so site icons/favicons sit inside the same continuous rounded background as the link title while still wrapping naturally across lines
+- Slightly enlarged site icons across inline and collapsed external link pills for crisp visual balance
+
 ## 0.1.3
 
 - Upgraded outliner inline rendering to true flowing `ui.RichText` so highlights, inline code, `[[Page Links]]`, `#tags`, and external links with brand icons/favicons wrap smoothly mid-sentence without forced line breaks

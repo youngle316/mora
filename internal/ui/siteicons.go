@@ -73,7 +73,7 @@ func renderSiteIcon(c *ui.Context, siteKind, rawURL string, faviconData []byte, 
 		ui.Image(c, svgBrandYouTube).Size(size+2, size).Shrink(0)
 		return
 	case "x":
-		ui.Icon(c, svgBrandX).FontSize(size - 1).TextColor(tk.Text).Shrink(0)
+		ui.Icon(c, svgBrandX).FontSize(size - 0.5).TextColor(tk.Text).Shrink(0)
 		return
 	case "github":
 		ui.Icon(c, svgBrandGitHub).FontSize(size).TextColor(tk.Text).Shrink(0)
@@ -108,7 +108,7 @@ func paintSiteIcon(p *ui.Painter, siteKind, rawURL string, faviconData []byte, r
 		p.Image(svgBrandYouTube, r, ui.Contain)
 		return
 	case "x":
-		p.Icon(svgBrandX, insetRect(r, 1), tk.Text)
+		p.Icon(svgBrandX, insetRect(r, 0.5), tk.Text)
 		return
 	case "github":
 		p.Icon(svgBrandGitHub, insetRect(r, 0.5), tk.Text)

@@ -2,6 +2,7 @@ package moraui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -661,6 +662,35 @@ type inlineURLIconSpec struct {
 	faviconData []byte
 }
 
+// inlineURLSpacer builds a non-breaking whitespace prefix placed inside the URL pill span
+// so the site icon painted on top sits cleanly inside the same unified pill background,
+// never splits across a line break from the link text, and never repeats on wrapped lines.
+func inlineURLSpacer(c *ui.Context, font string, textSize, iconSize, iconGap float32) string {
+	targetW := iconSize + iconGap
+	nbspW, _ := c.MeasureText(0, ui.Span{Text: "\u00A0", Font: font, Size: textSize, Weight: 500})
+	if nbspW <= 0.5 {
+		nbspW = textSize * 0.28
+	}
+	nnbspW, _ := c.MeasureText(0, ui.Span{Text: "\u202F", Font: font, Size: textSize, Weight: 500})
+
+	n := max(int(math.Ceil(float64(targetW/nbspW))), 1)
+	n = min(n, 16)
+	best := strings.Repeat("\u00A0", n)
+	bestDiff := float32(n)*nbspW - targetW
+
+	// If swapping the trailing NBSP for a Narrow NBSP (U+202F, also Unicode GL non-breaking)
+	// gets closer to targetW while keeping at least 3px breathing room after the icon, prefer it.
+	if n > 1 && nnbspW > 0.5 && nnbspW < nbspW {
+		altW := float32(n-1)*nbspW + nnbspW
+		if altW >= iconSize+3 && float32(math.Abs(float64(altW-targetW))) < float32(math.Abs(float64(bestDiff))) {
+			best = strings.Repeat("\u00A0", n-1) + "\u202F"
+		}
+	}
+	// Prefix with Word Joiner (U+2060) so the zero-width U+FFFC anchor before the span
+	// stays glued to the start of the pill across line wraps.
+	return "\u2060" + best
+}
+
 // renderInlineTokens draws block text as a single continuous flowing ui.RichText paragraph
 // supporting headings (# / ## / ###), blockquotes (> ), **bold**, *italic*, ~~strike~~,
 // ==highlight==, `code`, #tag, clickable [[Page]] links, and clickable external URLs with
@@ -709,6 +739,22 @@ func renderInlineTokens(c *ui.Context, s *app.State, content string, tk *theme.T
 			return
 		}
 
+		// Unified inline URL pill metrics:
+		// An invisible U+FFFC anchor (0.01px wide) immediately precedes the URL text span so
+		// DrawObjects knows the exact baseline & x coordinate of the pill's left edge, while
+		// the icon itself is painted on top of the pill's unified rounded background inside
+		// the leading non-breaking spacer.
+		urlTextSize := max(fs-1, 11)
+		urlIconSize := max(fs+1, 14)
+		const (
+			urlAnchorW = float32(0.01)
+			urlPadX    = float32(6)
+			urlPadY    = float32(1.5)
+			urlIconGap = float32(4.5)
+		)
+		urlAnchorH := urlTextSize * 0.85
+		urlSpacer := ""
+
 		// Pre-index inline site icon rune offsets so DrawObjects paints each icon at its exact glyph position
 		// even if parts of the paragraph are clipped off-screen.
 		var iconByRune map[int]inlineURLIconSpec
@@ -732,14 +778,17 @@ func renderInlineTokens(c *ui.Context, s *app.State, content string, tk *theme.T
 				}
 				runeOff += utf8.RuneCountInString(label)
 			case parser.TokenURL:
+				if urlSpacer == "" {
+					urlSpacer = inlineURLSpacer(c, s.BodyFont, urlTextSize, urlIconSize, urlIconGap)
+				}
 				sk, dt, tip, fav := resolveInlineURLDisplay(s, tok.URL, tok.Text)
 				urlInfo[i] = resolvedURL{siteKind: sk, displayText: dt, tooltip: tip, faviconData: fav}
 				if iconByRune == nil {
 					iconByRune = map[int]inlineURLIconSpec{}
 				}
 				iconByRune[runeOff] = inlineURLIconSpec{siteKind: sk, rawURL: tok.URL, faviconData: fav}
-				// Matches the emitted "\uFFFC " + displayText + " ↗"
-				runeOff += 2 + utf8.RuneCountInString(dt) + 2
+				// Matches the emitted "\uFFFC" + urlSpacer + displayText + " ↗"
+				runeOff += 1 + utf8.RuneCountInString(urlSpacer) + utf8.RuneCountInString(dt) + 2
 			}
 		}
 
@@ -750,7 +799,17 @@ func renderInlineTokens(c *ui.Context, s *app.State, content string, tk *theme.T
 			icons := iconByRune
 			rt.DrawObjects(func(p *ui.Painter, at int, r ui.Rect) {
 				if spec, ok := icons[at]; ok {
-					paintSiteIcon(p, spec.siteKind, spec.rawURL, spec.faviconData, r, tk)
+					// Span background spans [baseline - size*0.98 - py, baseline + size*0.34 + py],
+					// so its vertical center is baseline - size*0.32.
+					baselineY := r.Y + urlAnchorH
+					pillCenterY := baselineY - urlTextSize*0.32
+					iconRect := ui.Rect{
+						X: r.X + urlAnchorW + urlPadX,
+						Y: pillCenterY - urlIconSize/2,
+						W: urlIconSize,
+						H: urlIconSize,
+					}
+					paintSiteIcon(p, spec.siteKind, spec.rawURL, spec.faviconData, iconRect, tk)
 				}
 			})
 		}
@@ -832,23 +891,22 @@ func renderInlineTokens(c *ui.Context, s *app.State, content string, tk *theme.T
 
 				case parser.TokenURL:
 					info := urlInfo[i]
-					iconSize := max(fs-1, 12)
 					el := ui.RichText(c.Key(i),
 						ui.Span{
 							Text:          "\uFFFC",
-							ObjectWidth:   iconSize,
-							ObjectHeight:  iconSize,
-							ObjectDescent: 2,
+							ObjectWidth:   urlAnchorW,
+							ObjectHeight:  urlAnchorH,
+							ObjectDescent: 0,
 						},
 						ui.Span{
-							Text:       " " + info.displayText + " ↗",
-							Size:       max(fs-1, 11),
+							Text:       urlSpacer + info.displayText + " ↗",
+							Size:       urlTextSize,
 							Weight:     500,
 							Color:      tk.Text,
 							Background: tk.FillTertiary,
 							Radius:     4,
-							PaddingX:   5,
-							PaddingY:   1,
+							PaddingX:   urlPadX,
+							PaddingY:   urlPadY,
 						},
 					).Tooltip(info.tooltip).Cursor(ui.CursorPointer)
 					if el.Clicked() {
