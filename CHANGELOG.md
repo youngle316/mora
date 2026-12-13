@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1
+
+- Smart external link rendering: inline URLs render as clickable compact pills, while standalone URL lines (including inside `Shift+Enter` multi-line blocks) expand into horizontal Bookmark Cards with title, description, thumbnail, and one-click card/pill toggle
+- Background link metadata & favicon resolver with local SQLite caching (`url_meta`) for YouTube, X/Twitter, GitHub, and generic Open Graph web pages
+- Built-in vector brand logos (X, YouTube, GitHub, Bilibili, Reddit, Notion, Figma) plus automatic website favicon fetching and caching
+- Page-level outliner Undo / Redo (`⌘Z` / `⇧⌘Z`) wired to macOS Edit menu and SQLite transactions, restoring deleted/merged blocks, text edits, splits, indents, and task toggles
+- Unified Settings, Page attribute form, and Tasks filter controls to Lobe MyGo's default control size so `Select` triggers and dropdown items match cleanly
+
 ## 0.1.0
 
 - Initial MVP release of Mora (pure Go native GPU desktop app built with MyGo, Lobe MyGo, and SQLite WAL + FTS5)

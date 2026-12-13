@@ -137,5 +137,12 @@
   "attrTypeSelect": "Select",
   "attrTypePageRef": "Page Link",
   "attrTypeDate": "Date",
-  "attrTypeURL": "URL"
+  "attrTypeURL": "URL",
+  "linkSwitchToPill": "Display as compact link",
+  "linkSwitchToCard": "Expand as bookmark card",
+  "linkRefreshMeta": "Refresh link preview",
+  "linkEditRaw": "Edit URL",
+  "menuEdit": "Edit",
+  "menuUndo": "Undo",
+  "menuRedo": "Redo"
 }

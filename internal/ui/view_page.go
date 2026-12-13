@@ -132,8 +132,11 @@ func renderAttributeValue(c *ui.Context, s *app.State, a store.PageAttribute, tk
 
 	links := parser.ExtractPageLinks(a.Value)
 	if len(links) > 0 {
-		if clicked := renderInlineTokens(c, s, a.Value, tk); clicked != "" {
+		clicked, urlClicked := renderInlineTokens(c, s, a.Value, tk)
+		if clicked != "" {
 			s.OpenOrCreatePage(clicked)
+		} else if urlClicked != "" {
+			s.OpenExternalURL(urlClicked)
 		}
 		return
 	}
@@ -174,8 +177,9 @@ func renderAttributeValue(c *ui.Context, s *app.State, a store.PageAttribute, tk
 		}
 		display.Tag(c, a.Value, display.TagProps{Color: color, Variant: display.TagFilled})
 	case "url":
-		urlEl := ui.Text(c, a.Value).FontSize(codeFontSize(s)).TextColor(tk.Link).SingleLine()
-		applyCodeFont(urlEl, s)
+		if renderInlineURLPill(c, s, a.Value, "", tk) {
+			s.OpenExternalURL(a.Value)
+		}
 	default:
 		ui.Text(c, a.Value).FontSize(13).TextColor(tk.Text)
 	}
@@ -216,10 +220,10 @@ func renderAddAttributeForm(c *ui.Context, s *app.State, pageID string, tk *them
 
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Width(120).AlignItems(ui.Stretch).Children(func() {
-				field.Input(c, &s.NewAttrKey, field.InputProps{Placeholder: m.PageAttrKeyPlaceholder(), Size: theme.Small})
+				field.Input(c, &s.NewAttrKey, field.InputProps{Placeholder: m.PageAttrKeyPlaceholder()})
 			})
-			ui.Column(c).Width(110).AlignItems(ui.Stretch).Children(func() {
-				field.Select(c, &s.NewAttrType, field.SelectProps{Options: typeOptions, Size: theme.Small})
+			ui.Column(c).Width(116).AlignItems(ui.Stretch).Children(func() {
+				field.Select(c, &s.NewAttrType, field.SelectProps{Options: typeOptions})
 			})
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
 				placeholder := m.PageAttrValuePlaceholder()
@@ -228,15 +232,15 @@ func renderAddAttributeForm(c *ui.Context, s *app.State, pageID string, tk *them
 				} else if s.NewAttrType == "url" {
 					placeholder = "https://..."
 				}
-				in := field.Input(c, &s.NewAttrValue, field.InputProps{Placeholder: placeholder, Size: theme.Small})
+				in := field.Input(c, &s.NewAttrValue, field.InputProps{Placeholder: placeholder})
 				if in.Submitted() {
 					_ = s.SaveNewAttribute(pageID)
 				}
 			})
-			if action.Button(c, m.ActionSave(), action.ButtonProps{Variant: action.Primary, Size: theme.Small}).Clicked() {
+			if action.Button(c, m.ActionSave(), action.ButtonProps{Variant: action.Primary}).Clicked() {
 				_ = s.SaveNewAttribute(pageID)
 			}
-			if action.Button(c, m.ActionCancel(), action.ButtonProps{Size: theme.Small}).Clicked() {
+			if action.Button(c, m.ActionCancel(), action.ButtonProps{}).Clicked() {
 				s.AddingAttr = false
 				s.NewAttrKey = ""
 				s.NewAttrValue = ""
@@ -364,7 +368,7 @@ func renderBacklinksSection(c *ui.Context, s *app.State, pageID string, tk *them
 						if row.Hovered() {
 							row.Background(tk.FillTertiary)
 						}
-						linkClicked := ""
+						linkClicked, urlClicked := "", ""
 						row.Children(func() {
 							ui.Box(c).Size(5, 5).Radius(3).Background(tk.TextDescription).Margin(8, 0, 0, 2).Shrink(0)
 							ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(4).AlignItems(ui.Stretch).Children(func() {
@@ -374,13 +378,16 @@ func renderBacklinksSection(c *ui.Context, s *app.State, pageID string, tk *them
 										ui.Text(c, m.PageAttrViaDesc(item.ViaAttribute)).FontSize(13).TextColor(tk.TextSecondary)
 									})
 								} else if item.BlockContent != "" {
-									linkClicked = renderInlineTokens(c, s, item.BlockContent, tk)
+									linkClicked, urlClicked = renderInlineTokens(c, s, item.BlockContent, tk)
 								}
 							})
 						})
-						if linkClicked != "" {
+						switch {
+						case linkClicked != "":
 							s.OpenOrCreatePage(linkClicked)
-						} else if row.Clicked() {
+						case urlClicked != "":
+							s.OpenExternalURL(urlClicked)
+						case row.Clicked():
 							s.OpenPage(g.SourceTitle)
 							if item.BlockID != "" {
 								doc := s.OutlineForPage(g.SourceTitle, g.IsJournal)

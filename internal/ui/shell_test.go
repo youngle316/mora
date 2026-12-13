@@ -1,6 +1,9 @@
 package moraui
 
 import (
+	"bytes"
+	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -206,6 +209,232 @@ func TestTypographyShortcutsAndPersistence(t *testing.T) {
 	}
 }
 
+func makeSyntheticThumbPNG(w, h int) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			r := uint8(24 + (x*40)/max(w, 1))
+			g := uint8(34 + (y*60)/max(h, 1))
+			b := uint8(74 + ((x+y)*90)/max(w+h, 1))
+			img.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+		}
+	}
+	// Draw a centered soft red play badge
+	cx, cy := w/2, h/2
+	for y := cy - 18; y <= cy+18; y++ {
+		for x := cx - 26; x <= cx+26; x++ {
+			if x >= 0 && x < w && y >= 0 && y < h {
+				img.SetRGBA(x, y, color.RGBA{R: 229, G: 57, B: 53, A: 255})
+			}
+		}
+	}
+	// White play triangle inside badge
+	for dy := -9; dy <= 9; dy++ {
+		absDy := dy
+		if absDy < 0 {
+			absDy = -absDy
+		}
+		maxDx := 10 - absDy
+		for dx := -5; dx <= maxDx; dx++ {
+			x, y := cx+dx, cy+dy
+			if x >= 0 && x < w && y >= 0 && y < h {
+				img.SetRGBA(x, y, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+			}
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}
+
+func TestExternalLinkPillsAndBookmarkCard(t *testing.T) {
+	s, tt := newTestShell(t)
+	s.SetLanguage("zh-Hans")
+
+	today := s.TodayJournalTitle()
+	page, err := s.Store.GetOrCreatePageByTitle(today, true, today)
+	if err != nil {
+		t.Fatalf("GetOrCreatePageByTitle: %v", err)
+	}
+
+	xURL := "https://x.com/jiayuan_jy/status/2132016967615967610"
+	ytURL := "https://www.youtube.com/watch?v=4QO1Io4IrOE"
+
+	// 1) Inline URL mixed with Chinese prose (before metadata arrives -> smart fallback label)
+	_, err = s.Store.InsertBlock(store.Block{
+		PageID:  page.ID,
+		SortKey: "z1",
+		Content: "看到一条分享 " + xURL + "，对比 [[Mora MVP 架构]]",
+	})
+	if err != nil {
+		t.Fatalf("InsertBlock inline: %v", err)
+	}
+	// 2) Standalone YouTube URL -> renders as Bookmark Card
+	ytBlk, err := s.Store.InsertBlock(store.Block{
+		PageID:  page.ID,
+		SortKey: "z2",
+		Content: ytURL,
+	})
+	if err != nil {
+		t.Fatalf("InsertBlock yt: %v", err)
+	}
+	delete(s.Outlines, page.ID)
+	settle(tt)
+
+	if !tt.HasText("jiayuan_jy") {
+		t.Fatalf("expected offline smart pill label jiayuan_jy, texts=%q", tt.Texts())
+	}
+	if !tt.HasText("YouTube · 4QO1Io4IrOE") {
+		t.Fatalf("expected offline smart card label YouTube · 4QO1Io4IrOE, texts=%q", tt.Texts())
+	}
+
+	// 2b) Multi-line block (Shift+Enter): prose on line 1 + standalone URL on line 2 -> renders Bookmark Card
+	_, err = s.Store.InsertBlock(store.Block{
+		PageID:  page.ID,
+		SortKey: "z3",
+		Content: "今天看到一篇帖子\n" + xURL,
+	})
+	if err != nil {
+		t.Fatalf("InsertBlock multiline: %v", err)
+	}
+	delete(s.Outlines, page.ID)
+	settle(tt)
+
+	// 3) Simulate background metadata arriving for both URLs
+	s.SetURLMeta(store.URLMeta{
+		URL:         xURL,
+		Title:       "Jiayuan: 构建原生本地优先笔记软件的几个关键取舍",
+		Description: "从 SQLite WAL、FTS5 到双链大纲的渲染与交互细节复盘。",
+		SiteName:    "X",
+		Author:      "@jiayuan_jy",
+		Status:      "ok",
+	})
+	s.SetURLMeta(store.URLMeta{
+		URL:         ytURL,
+		Title:       "Building Native Desktop Apps in Pure Go with MyGo",
+		Description: "A deep dive into GPU-accelerated layouts, SQLite FTS5 search, and clean macOS typography.",
+		SiteName:    "YouTube",
+		Author:      "Mora Lab",
+		ImageData:   makeSyntheticThumbPNG(248, 140),
+		Status:      "ok",
+	})
+	settle(tt)
+
+	if !tt.HasText("Building Native Desktop Apps in Pure Go with MyGo") {
+		t.Fatalf("expected bookmark card title after metadata update, texts=%q", tt.Texts())
+	}
+	if !tt.HasText("YouTube · Mora Lab") {
+		t.Fatalf("expected bookmark card footer YouTube · Mora Lab, texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Jiayuan: 构建原生本地优先笔记软件的几个关键取舍") {
+		t.Fatalf("expected inline pill upgraded title, texts=%q", tt.Texts())
+	}
+	if !tt.HasText("X · @jiayuan_jy") {
+		t.Fatalf("expected multi-line standalone URL to render as Bookmark Card with footer X · @jiayuan_jy, texts=%q", tt.Texts())
+	}
+
+	// 4) Toggle standalone card -> compact pill mode
+	s.URLCardAsPill[ytBlk.ID] = true
+	settle(tt)
+	if tt.HasText("YouTube · Mora Lab") {
+		t.Errorf("expected card footer hidden after collapsing standalone URL to pill")
+	}
+}
+
+func TestOutlinerUndoRedoDeleteAndEdit(t *testing.T) {
+	s, tt := newTestShell(t)
+	today := s.TodayJournalTitle()
+	doc := s.OutlineForPage(today, true)
+	initialCount := len(doc.ByID)
+
+	// 1) Create a new block with text, then select-all & delete its text, then press Backspace to delete the block itself
+	last := doc.Roots[len(doc.Roots)-1]
+	doc.RequestFocus(last.ID, -1)
+	settle(tt)
+
+	tt.Key(0, ui.KeyEnter)
+	settle(tt)
+	newID := doc.FocusedID
+	if len(doc.ByID) != initialCount+1 {
+		t.Fatalf("after Enter, count = %d, want %d", len(doc.ByID), initialCount+1)
+	}
+
+	tt.Type("这是一条待撤销的笔记")
+	settle(tt)
+	if got := doc.ByID[newID].Content; got != "这是一条待撤销的笔记" {
+		t.Fatalf("typed content = %q", got)
+	}
+
+	// Select all and delete text inside the block
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(0, ui.KeyBackspace)
+	settle(tt)
+	if got := doc.ByID[newID].Content; got != "" {
+		t.Fatalf("after Cmd+A Backspace, content = %q, want empty", got)
+	}
+
+	// Press Backspace again on the empty block -> deletes the block and moves focus to previous block
+	tt.Key(0, ui.KeyBackspace)
+	settle(tt)
+	if len(doc.ByID) != initialCount {
+		t.Fatalf("after deleting empty block, count = %d, want %d", len(doc.ByID), initialCount)
+	}
+
+	// 2) Press Cmd+Z -> restores the deleted block!
+	tt.Key(ui.Cmd, ui.KeyZ)
+	settle(tt)
+	if len(doc.ByID) != initialCount+1 {
+		t.Fatalf("after 1st Cmd+Z, count = %d, want %d", len(doc.ByID), initialCount+1)
+	}
+	if _, exists := doc.ByID[newID]; !exists {
+		t.Fatalf("after 1st Cmd+Z, deleted block %q was not restored", newID)
+	}
+
+	// 3) Press Cmd+Z a second time -> restores the deleted text inside that block!
+	tt.Key(ui.Cmd, ui.KeyZ)
+	settle(tt)
+	if got := doc.ByID[newID].Content; got != "这是一条待撤销的笔记" {
+		t.Fatalf("after 2nd Cmd+Z, content = %q, want %q", got, "这是一条待撤销的笔记")
+	}
+
+	// Verify SQLite persistence after Undo
+	dbBlocks, err := s.Store.ListBlocksByPage(doc.PageID)
+	if err != nil {
+		t.Fatalf("ListBlocksByPage: %v", err)
+	}
+	foundInDB := false
+	for _, b := range dbBlocks {
+		if b.ID == newID && b.Content == "这是一条待撤销的笔记" {
+			foundInDB = true
+			break
+		}
+	}
+	if !foundInDB {
+		t.Fatalf("restored block %q not persisted in SQLite after Undo", newID)
+	}
+
+	// 4) Press Cmd+Shift+Z (Redo) -> re-clears text, then re-deletes block
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyZ)
+	settle(tt)
+	if got := doc.ByID[newID].Content; got != "" {
+		t.Fatalf("after 1st Redo, content = %q, want empty", got)
+	}
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyZ)
+	settle(tt)
+	if len(doc.ByID) != initialCount {
+		t.Fatalf("after 2nd Redo, count = %d, want %d", len(doc.ByID), initialCount)
+	}
+
+	// 5) Exit edit mode (Escape) and undo from display mode via global Cmd+Z
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	tt.Key(ui.Cmd, ui.KeyZ)
+	settle(tt)
+	if len(doc.ByID) != initialCount+1 {
+		t.Fatalf("after display-mode Cmd+Z, count = %d, want %d", len(doc.ByID), initialCount+1)
+	}
+}
+
 func TestShellVisualSnapshots(t *testing.T) {
 	outDir := os.Getenv("MORA_SNAPSHOT_DIR")
 	if outDir == "" {
@@ -226,14 +455,73 @@ func TestShellVisualSnapshots(t *testing.T) {
 	}
 
 	s, tt := newTestShell(t)
-	s.Appearance = app.AppearanceDark
 	s.SetLanguage("zh-Hans")
-	s.Navigate(app.Route{Kind: app.RouteSettings})
+
+	// Seed Today's journal with realistic Scheme 2 external link blocks (inline pill + standalone bookmark cards)
+	today := s.TodayJournalTitle()
+	page, err := s.Store.GetOrCreatePageByTitle(today, true, today)
+	if err != nil {
+		t.Fatalf("GetOrCreatePageByTitle: %v", err)
+	}
+	// Replace today's default blocks so the link examples sit cleanly near the top of the viewport
+	if existing, err := s.Store.ListBlocksByPage(page.ID); err == nil {
+		for _, b := range existing {
+			_ = s.Store.DeleteBlock(b.ID)
+		}
+	}
+	xURL := "https://x.com/jiayuan_jy/status/2132016967615967610"
+	ytURL := "https://www.youtube.com/watch?v=4QO1Io4IrOE"
+	ghURL := "https://github.com/lobehub/lobe-mygo"
+	blogURL := "https://sspai.com/post/99887"
+
+	_, _ = s.Store.InsertBlock(store.Block{PageID: page.ID, SortKey: "a1", Content: "早上刷到这篇讨论 " + xURL + "，顺手记到 [[Mora MVP 架构]] 里，也参考了 " + ghURL + " 和 " + blogURL + " 的设计。"})
+	_, _ = s.Store.InsertBlock(store.Block{PageID: page.ID, SortKey: "a2", Content: "今天看到 jiayuan 发的博客，就想着自己也实现一个自己的版本。\n" + xURL})
+	_, _ = s.Store.InsertBlock(store.Block{PageID: page.ID, SortKey: "a3", Content: ytURL + "\n看完之后感觉纯 Go 原生渲染的体验比预期顺滑很多。"})
+
+	s.SetURLMeta(store.URLMeta{
+		URL:         xURL,
+		Title:       "@jiayuan_jy · 本地优先双链大纲工具的交互取舍",
+		Description: "把行内链接做成紧凑胶囊、把独占一行的链接渲染成书签卡片，既保留正文节奏又能直观预览内容。",
+		SiteName:    "X",
+		Author:      "@jiayuan_jy",
+		Status:      "ok",
+	})
+	s.SetURLMeta(store.URLMeta{
+		URL:         ytURL,
+		Title:       "Building Native macOS Notes Apps in Pure Go with MyGo",
+		Description: "GPU-rendered outliner, SQLite WAL + FTS5 instant search, and clean macOS typography without Electron.",
+		SiteName:    "YouTube",
+		Author:      "Mora Lab",
+		ImageData:   makeSyntheticThumbPNG(248, 140),
+		Status:      "ok",
+	})
+	s.SetURLMeta(store.URLMeta{
+		URL:      ghURL,
+		Title:    "lobehub/lobe-mygo: Native UI components for MyGo",
+		SiteName: "GitHub",
+		Status:   "ok",
+	})
+	s.SetURLMeta(store.URLMeta{
+		URL:         blogURL,
+		Title:       "少数派：高效笔记流指南",
+		SiteName:    "少数派",
+		FaviconData: makeSyntheticThumbPNG(32, 32),
+		Status:      "ok",
+	})
+	delete(s.Outlines, page.ID)
+
+	s.Appearance = app.AppearanceDark
+	s.Navigate(app.Route{Kind: app.RouteJournals})
 	settle(tt)
-	save("mora-typography-dark-zh.png", tt)
+	save("mora-links-dark-zh.png", tt)
 
 	s.Appearance = app.AppearanceLight
-	s.SetLanguage("en")
 	settle(tt)
-	save("mora-typography-light-en.png", tt)
+	save("mora-links-light-zh.png", tt)
+
+	s.Navigate(app.Route{Kind: app.RouteSettings})
+	settle(tt)
+	tt.Click("14 pt (默认)")
+	settle(tt)
+	save("mora-settings-select-light.png", tt)
 }

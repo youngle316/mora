@@ -64,11 +64,17 @@ type State struct {
 	SidebarOpen  bool
 	Folded       map[string]bool
 
-	Pages          []store.Page
-	Outlines       map[string]*OutlineDoc // pageID -> loaded outliner doc
-	BacklinkCounts map[string]int         // pageID -> incoming link count
+	Pages               []store.Page
+	Outlines            map[string]*OutlineDoc // pageID -> loaded outliner doc
+	ActiveOutlinePageID string                 // most recently focused/edited outline page ID
+	BacklinkCounts      map[string]int         // pageID -> incoming link count
 	AttrUsage      map[string]int         // attr_key -> total DB usage count
 	TodayTaskBadge int                    // overdue + due-today open tasks
+
+	// Cached external URL metadata (loaded from SQLite url_meta + async background fetcher)
+	URLMeta       map[string]store.URLMeta
+	URLRequested  map[string]bool
+	URLCardAsPill map[string]bool // blockID -> render standalone URL as compact pill
 
 	// Journals multi-day stream state
 	JournalAnchor       time.Time
@@ -114,6 +120,8 @@ type State struct {
 	OnChooseDataDir func()
 	OnResetDataDir  func()
 	OnRevealDataDir func(dbPath string)
+	OnOpenURL       func(rawURL string)
+	OnFetchURLMeta  func(rawURL string)
 }
 
 // New creates an initialized State backed by st (st may be nil in pure UI tests).
@@ -129,6 +137,9 @@ func New(st *store.Store) *State {
 		Outlines:          map[string]*OutlineDoc{},
 		BacklinkCounts:    map[string]int{},
 		AttrUsage:         map[string]int{},
+		URLMeta:           map[string]store.URLMeta{},
+		URLRequested:      map[string]bool{},
+		URLCardAsPill:     map[string]bool{},
 		JournalAnchor:     now,
 		JournalDaysCount:  3,
 		NewAttrType:       "text",
@@ -140,6 +151,9 @@ func New(st *store.Store) *State {
 	}
 	if st != nil {
 		s.loadPrefs(st)
+		if meta, err := st.ListAllURLMeta(); err == nil {
+			s.URLMeta = meta
+		}
 	}
 	s.ReloadPages()
 	return s
@@ -168,15 +182,57 @@ func (s *State) SwitchStore(st *store.Store) {
 	s.Store = st
 	s.Outlines = map[string]*OutlineDoc{}
 	s.BacklinkCollapsed = map[string]bool{}
+	s.URLMeta = map[string]store.URLMeta{}
+	s.URLRequested = map[string]bool{}
 	s.BacklinkQuery = ""
 	s.AddingAttr = false
 	if st != nil {
 		s.loadPrefs(st)
+		if meta, err := st.ListAllURLMeta(); err == nil {
+			s.URLMeta = meta
+		}
 		if s.OnLocaleChange != nil {
 			s.OnLocaleChange(s.Language)
 		}
 	}
 	s.ReloadPages()
+}
+
+// LookupURLMeta returns cached metadata for rawURL if available; if absent, it triggers
+// a single asynchronous background fetch via OnFetchURLMeta.
+func (s *State) LookupURLMeta(rawURL string) (store.URLMeta, bool) {
+	if meta, ok := s.URLMeta[rawURL]; ok {
+		return meta, true
+	}
+	if !s.URLRequested[rawURL] && s.OnFetchURLMeta != nil {
+		s.URLRequested[rawURL] = true
+		s.OnFetchURLMeta(rawURL)
+	}
+	return store.URLMeta{}, false
+}
+
+// SetURLMeta updates the in-memory metadata map when a background fetch completes.
+func (s *State) SetURLMeta(meta store.URLMeta) {
+	if s.URLMeta == nil {
+		s.URLMeta = map[string]store.URLMeta{}
+	}
+	s.URLMeta[meta.URL] = meta
+}
+
+// RefreshURLMeta forces a fresh metadata fetch for rawURL.
+func (s *State) RefreshURLMeta(rawURL string) {
+	delete(s.URLRequested, rawURL)
+	if s.OnFetchURLMeta != nil {
+		s.URLRequested[rawURL] = true
+		s.OnFetchURLMeta(rawURL)
+	}
+}
+
+// OpenExternalURL launches rawURL in the user's default browser.
+func (s *State) OpenExternalURL(rawURL string) {
+	if s.OnOpenURL != nil && rawURL != "" {
+		s.OnOpenURL(rawURL)
+	}
 }
 
 // DataDir returns the folder currently storing mora.db (or ":memory:").
@@ -501,14 +557,69 @@ func (s *State) OutlineForPage(title string, isJournal bool) *OutlineDoc {
 	doc.OnLinksChanged = func() {
 		s.ReloadPages()
 	}
+	doc.OnActive = func(pid string) {
+		s.ActiveOutlinePageID = pid
+	}
 	s.Outlines[pageID] = doc
 	return doc
+}
+
+// ActiveOutline returns the currently focused or most recently edited OutlineDoc for the active route.
+func (s *State) ActiveOutline() *OutlineDoc {
+	cur := s.Current()
+	switch cur.Kind {
+	case RoutePage:
+		if cur.PageTitle != "" {
+			return s.OutlineForPage(cur.PageTitle, false)
+		}
+	case RouteJournals:
+		if s.ActiveOutlinePageID != "" {
+			if doc, ok := s.Outlines[s.ActiveOutlinePageID]; ok && (doc.FocusedID != "" || doc.CanUndo() || doc.CanRedo()) {
+				return doc
+			}
+		}
+		for _, doc := range s.Outlines {
+			if doc.FocusedID != "" {
+				return doc
+			}
+		}
+		if s.ActiveOutlinePageID != "" {
+			if doc, ok := s.Outlines[s.ActiveOutlinePageID]; ok {
+				return doc
+			}
+		}
+		return s.OutlineForPage(s.TodayJournalTitle(), true)
+	}
+	return nil
+}
+
+// Undo reverts the last edit in the active outliner document.
+func (s *State) Undo() bool {
+	doc := s.ActiveOutline()
+	if doc == nil {
+		return false
+	}
+	return doc.Undo()
+}
+
+// Redo re-applies the last undone edit in the active outliner document.
+func (s *State) Redo() bool {
+	doc := s.ActiveOutline()
+	if doc == nil {
+		return false
+	}
+	return doc.Redo()
 }
 
 // ToggleTaskBlock flips a task block between TODO and DONE, syncing both SQLite and any cached OutlineDoc.
 func (s *State) ToggleTaskBlock(blockID, pageID string) {
 	if s.Store == nil {
 		return
+	}
+	if doc, ok := s.Outlines[pageID]; ok {
+		if _, exists := doc.ByID[blockID]; exists {
+			doc.RecordStructuralUndo(doc.FocusedID, doc.LastSelEnd, "", "")
+		}
 	}
 	next, err := s.Store.ToggleTask(blockID)
 	if err != nil {

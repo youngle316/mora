@@ -79,6 +79,16 @@ func Root(c *ui.Context, s *app.State) {
 		s.CmdKOpen = !s.CmdKOpen
 	}
 
+	// Global outline Undo / Redo (⌘Z / ⇧⌘Z) when focus is outside an active text input or in display mode.
+	if !s.CmdKOpen && !s.NewPageOpen {
+		if c.Shortcut(ui.Cmd, ui.KeyZ) {
+			s.Undo()
+		}
+		if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ) {
+			s.Redo()
+		}
+	}
+
 	// Global font size shortcuts: ⌘+ (⌘=), ⌘-, ⌘0
 	if c.Shortcut(ui.Cmd, ui.KeyEqual) || c.Shortcut(ui.Cmd|ui.Shift, ui.KeyEqual) {
 		s.BumpFontSize(1)
@@ -520,7 +530,7 @@ func settingsView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 						langIdx = 2
 					}
 					prevIdx := langIdx
-					action.Segmented(c, &langIdx, []string{m.SettingsLangSystem(), "简体中文", "English"}, action.SegmentedProps{Size: theme.Small})
+					action.Segmented(c, &langIdx, []string{m.SettingsLangSystem(), "简体中文", "English"}, action.SegmentedProps{})
 					if langIdx != prevIdx {
 						tags := []string{"", "zh-Hans", "en"}
 						s.SetLanguage(tags[langIdx])
@@ -536,7 +546,7 @@ func settingsView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 						ui.Text(c, m.SettingsAppearanceDesc()).FontSize(12).TextColor(tk.TextDescription)
 					})
 					mode := int(s.Appearance)
-					action.Segmented(c, &mode, []string{m.SettingsThemeSystem(), m.SettingsThemeLight(), m.SettingsThemeDark()}, action.SegmentedProps{Size: theme.Small})
+					action.Segmented(c, &mode, []string{m.SettingsThemeSystem(), m.SettingsThemeLight(), m.SettingsThemeDark()}, action.SegmentedProps{})
 					s.SetAppearance(app.Appearance(mode))
 				})
 
@@ -567,14 +577,14 @@ func settingsView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 						})
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 							if s.IsCustomDataDir() {
-								if action.Button(c, m.SettingsResetFolder(), action.ButtonProps{Size: theme.Small}).Clicked() && s.OnResetDataDir != nil {
+								if action.Button(c, m.SettingsResetFolder(), action.ButtonProps{}).Clicked() && s.OnResetDataDir != nil {
 									s.OnResetDataDir()
 								}
 							}
-							if action.Button(c, m.SettingsRevealFolder(), action.ButtonProps{Size: theme.Small}).Clicked() && s.OnRevealDataDir != nil {
+							if action.Button(c, m.SettingsRevealFolder(), action.ButtonProps{}).Clicked() && s.OnRevealDataDir != nil {
 								s.OnRevealDataDir(dbPath)
 							}
-							if action.Button(c, m.SettingsChangeFolder(), action.ButtonProps{Variant: action.Primary, Size: theme.Small}).Clicked() && s.OnChooseDataDir != nil {
+							if action.Button(c, m.SettingsChangeFolder(), action.ButtonProps{Variant: action.Primary}).Clicked() && s.OnChooseDataDir != nil {
 								s.OnChooseDataDir()
 							}
 						})

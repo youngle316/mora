@@ -1309,3 +1309,73 @@ func AttrTypeURL() string { return In(i18n.Locale()).AttrTypeURL() }
 func (msgs Messages) AttrTypeURL() string {
 	return Catalog.Format(msgs.locale, "attrTypeURL", nil)
 }
+
+// LinkSwitchToPill says "Display as compact link"
+// in the language the app shows.
+func LinkSwitchToPill() string { return In(i18n.Locale()).LinkSwitchToPill() }
+
+// LinkSwitchToPill says "Display as compact link"
+// in the language of msgs.
+func (msgs Messages) LinkSwitchToPill() string {
+	return Catalog.Format(msgs.locale, "linkSwitchToPill", nil)
+}
+
+// LinkSwitchToCard says "Expand as bookmark card"
+// in the language the app shows.
+func LinkSwitchToCard() string { return In(i18n.Locale()).LinkSwitchToCard() }
+
+// LinkSwitchToCard says "Expand as bookmark card"
+// in the language of msgs.
+func (msgs Messages) LinkSwitchToCard() string {
+	return Catalog.Format(msgs.locale, "linkSwitchToCard", nil)
+}
+
+// LinkRefreshMeta says "Refresh link preview"
+// in the language the app shows.
+func LinkRefreshMeta() string { return In(i18n.Locale()).LinkRefreshMeta() }
+
+// LinkRefreshMeta says "Refresh link preview"
+// in the language of msgs.
+func (msgs Messages) LinkRefreshMeta() string {
+	return Catalog.Format(msgs.locale, "linkRefreshMeta", nil)
+}
+
+// LinkEditRaw says "Edit URL"
+// in the language the app shows.
+func LinkEditRaw() string { return In(i18n.Locale()).LinkEditRaw() }
+
+// LinkEditRaw says "Edit URL"
+// in the language of msgs.
+func (msgs Messages) LinkEditRaw() string {
+	return Catalog.Format(msgs.locale, "linkEditRaw", nil)
+}
+
+// MenuEdit says "Edit"
+// in the language the app shows.
+func MenuEdit() string { return In(i18n.Locale()).MenuEdit() }
+
+// MenuEdit says "Edit"
+// in the language of msgs.
+func (msgs Messages) MenuEdit() string {
+	return Catalog.Format(msgs.locale, "menuEdit", nil)
+}
+
+// MenuUndo says "Undo"
+// in the language the app shows.
+func MenuUndo() string { return In(i18n.Locale()).MenuUndo() }
+
+// MenuUndo says "Undo"
+// in the language of msgs.
+func (msgs Messages) MenuUndo() string {
+	return Catalog.Format(msgs.locale, "menuUndo", nil)
+}
+
+// MenuRedo says "Redo"
+// in the language the app shows.
+func MenuRedo() string { return In(i18n.Locale()).MenuRedo() }
+
+// MenuRedo says "Redo"
+// in the language of msgs.
+func (msgs Messages) MenuRedo() string {
+	return Catalog.Format(msgs.locale, "menuRedo", nil)
+}

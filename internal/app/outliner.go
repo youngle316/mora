@@ -2,9 +2,21 @@ package app
 
 import (
 	"sort"
+	"time"
 
 	"github.com/yanglele/mora/internal/store"
 )
+
+const (
+	maxOutlineUndoSteps  = 100
+	textUndoCoalesceSpan = 800 * time.Millisecond
+)
+
+type outlineSnapshot struct {
+	Blocks    []store.Block
+	FocusedID string
+	Caret     int
+}
 
 // BlockNode is an in-memory tree node corresponding to a persisted store.Block.
 type BlockNode struct {
@@ -36,6 +48,13 @@ type OutlineDoc struct {
 
 	ZoomBlockID    string // non-empty when zoomed into a subtree
 	OnLinksChanged func()
+	OnActive       func(pageID string)
+
+	undoStack       []outlineSnapshot
+	redoStack       []outlineSnapshot
+	lastEditBlockID string
+	lastEditDir     int // +1 typing, -1 deleting, 0 structural/none
+	lastEditAt      time.Time
 }
 
 // LoadOutline loads all blocks for pageID from st and ensures at least one root block exists.
@@ -160,6 +179,9 @@ func (d *OutlineDoc) RequestFocus(id string, caret int) {
 	d.FocusedID = id
 	d.PendingFocusID = id
 	d.PendingCaret = caret
+	if d.OnActive != nil {
+		d.OnActive(d.PageID)
+	}
 	if n, ok := d.ByID[id]; ok {
 		d.LastFocusedText = n.Content
 		pos := caret
@@ -168,6 +190,148 @@ func (d *OutlineDoc) RequestFocus(id string, caret int) {
 			pos = rlen
 		}
 		d.LastSelStart, d.LastSelEnd = pos, pos
+	}
+}
+
+func (d *OutlineDoc) captureSnapshot(focusID string, caret int, overrideID, overrideContent string) outlineSnapshot {
+	blocks := make([]store.Block, 0, len(d.ByID))
+	var walk func(nodes []*BlockNode)
+	walk = func(nodes []*BlockNode) {
+		for _, n := range nodes {
+			b := n.Block
+			if overrideID != "" && b.ID == overrideID {
+				b.Content = overrideContent
+			}
+			blocks = append(blocks, b)
+			if len(n.Children) > 0 {
+				walk(n.Children)
+			}
+		}
+	}
+	walk(d.Roots)
+	return outlineSnapshot{
+		Blocks:    blocks,
+		FocusedID: focusID,
+		Caret:     caret,
+	}
+}
+
+func (d *OutlineDoc) pushUndoSnapshot(snap outlineSnapshot) {
+	d.undoStack = append(d.undoStack, snap)
+	if len(d.undoStack) > maxOutlineUndoSteps {
+		d.undoStack = d.undoStack[len(d.undoStack)-maxOutlineUndoSteps:]
+	}
+	d.redoStack = nil
+	if d.OnActive != nil {
+		d.OnActive(d.PageID)
+	}
+}
+
+// RecordStructuralUndo saves the pre-mutation state of the outline before a structural edit
+// (split, delete/merge, indent, outdent, task toggle, autocomplete).
+func (d *OutlineDoc) RecordStructuralUndo(focusID string, caret int, overrideID, overrideContent string) {
+	d.pushUndoSnapshot(d.captureSnapshot(focusID, caret, overrideID, overrideContent))
+	d.lastEditBlockID = ""
+	d.lastEditDir = 0
+}
+
+// RecordTextEditUndo captures an undo checkpoint before a text edit inside blockID,
+// coalescing rapid single-character typing/deleting while separating pauses, direction
+// switches, pastes, and bulk deletions (e.g., selecting text and pressing Backspace).
+func (d *OutlineDoc) RecordTextEditUndo(blockID, prevContent, newContent string, prevCaret int) {
+	if prevContent == newContent {
+		return
+	}
+	now := time.Now()
+	delta := len([]rune(newContent)) - len([]rune(prevContent))
+	dir := 0
+	if delta > 0 {
+		dir = 1
+	} else if delta < 0 {
+		dir = -1
+	}
+
+	isBulk := delta > 1 || delta < -1
+	needNewStep := len(d.undoStack) == 0 ||
+		d.lastEditBlockID != blockID ||
+		d.lastEditDir != dir ||
+		isBulk ||
+		now.Sub(d.lastEditAt) > textUndoCoalesceSpan
+
+	if needNewStep {
+		d.pushUndoSnapshot(d.captureSnapshot(blockID, prevCaret, blockID, prevContent))
+	} else {
+		d.redoStack = nil
+		if d.OnActive != nil {
+			d.OnActive(d.PageID)
+		}
+	}
+	d.lastEditBlockID = blockID
+	d.lastEditDir = dir
+	d.lastEditAt = now
+}
+
+// CanUndo reports whether at least one outline undo step is available.
+func (d *OutlineDoc) CanUndo() bool { return len(d.undoStack) > 0 }
+
+// CanRedo reports whether at least one outline redo step is available.
+func (d *OutlineDoc) CanRedo() bool { return len(d.redoStack) > 0 }
+
+// Undo reverts the last text or structural edit (including deleted/merged blocks).
+func (d *OutlineDoc) Undo() bool {
+	if len(d.undoStack) == 0 {
+		return false
+	}
+	cur := d.captureSnapshot(d.FocusedID, d.LastSelEnd, "", "")
+	d.redoStack = append(d.redoStack, cur)
+	if len(d.redoStack) > maxOutlineUndoSteps {
+		d.redoStack = d.redoStack[len(d.redoStack)-maxOutlineUndoSteps:]
+	}
+	snap := d.undoStack[len(d.undoStack)-1]
+	d.undoStack = d.undoStack[:len(d.undoStack)-1]
+	d.applySnapshot(snap)
+	return true
+}
+
+// Redo re-applies the last undone outline edit.
+func (d *OutlineDoc) Redo() bool {
+	if len(d.redoStack) == 0 {
+		return false
+	}
+	cur := d.captureSnapshot(d.FocusedID, d.LastSelEnd, "", "")
+	d.undoStack = append(d.undoStack, cur)
+	if len(d.undoStack) > maxOutlineUndoSteps {
+		d.undoStack = d.undoStack[len(d.undoStack)-maxOutlineUndoSteps:]
+	}
+	snap := d.redoStack[len(d.redoStack)-1]
+	d.redoStack = d.redoStack[:len(d.redoStack)-1]
+	d.applySnapshot(snap)
+	return true
+}
+
+func (d *OutlineDoc) applySnapshot(snap outlineSnapshot) {
+	if d.Store != nil {
+		_ = d.Store.ReplacePageBlocks(d.PageID, snap.Blocks)
+	}
+	d.buildTree(snap.Blocks)
+	d.lastEditBlockID = ""
+	d.lastEditDir = 0
+	if snap.FocusedID != "" {
+		if _, exists := d.ByID[snap.FocusedID]; exists {
+			d.RequestFocus(snap.FocusedID, snap.Caret)
+		} else {
+			d.FocusedID = ""
+		}
+	} else {
+		d.FocusedID = ""
+	}
+	if d.ZoomBlockID != "" {
+		if _, exists := d.ByID[d.ZoomBlockID]; !exists {
+			d.ZoomBlockID = ""
+		}
+	}
+	if d.OnLinksChanged != nil {
+		d.OnLinksChanged()
 	}
 }
 
@@ -230,6 +394,7 @@ func (d *OutlineDoc) BreadcrumbChain() []*BlockNode {
 
 // ApplyWikiCompletion replaces an open [[query ending at caretRune with [[targetTitle]].
 func (d *OutlineDoc) ApplyWikiCompletion(id, liveText string, openRune, caretRune int, targetTitle string) (string, int) {
+	d.RecordStructuralUndo(id, caretRune, id, liveText)
 	runes := []rune(liveText)
 	openRune = min(max(openRune, 0), len(runes))
 	caretRune = min(max(caretRune, openRune), len(runes))
@@ -287,6 +452,7 @@ func (d *OutlineDoc) SplitBlock(id, liveText string, caretRune int) (string, int
 
 	runes := []rune(liveText)
 	caretRune = min(max(caretRune, 0), len(runes))
+	d.RecordStructuralUndo(id, caretRune, id, liveText)
 	before := string(runes[:caretRune])
 	after := string(runes[caretRune:])
 
@@ -350,13 +516,13 @@ func (d *OutlineDoc) IndentBlock(id, liveText string) bool {
 	if !ok {
 		return false
 	}
-	_ = d.SaveContent(id, liveText)
-
 	sibs := d.siblingsOf(n.ParentID)
 	idx := indexOfNode(*sibs, id)
 	if idx <= 0 {
 		return false
 	}
+	d.RecordStructuralUndo(id, d.LastSelEnd, id, liveText)
+	_ = d.SaveContent(id, liveText)
 	prevSib := (*sibs)[idx-1]
 
 	lastKey := ""
@@ -388,8 +554,6 @@ func (d *OutlineDoc) OutdentBlock(id, liveText string) bool {
 	if !ok || n.ParentID == "" {
 		return false
 	}
-	_ = d.SaveContent(id, liveText)
-
 	parent, ok := d.ByID[n.ParentID]
 	if !ok {
 		return false
@@ -399,6 +563,8 @@ func (d *OutlineDoc) OutdentBlock(id, liveText string) bool {
 	if pIdx < 0 {
 		return false
 	}
+	d.RecordStructuralUndo(id, d.LastSelEnd, id, liveText)
+	_ = d.SaveContent(id, liveText)
 
 	nextKey := ""
 	if pIdx+1 < len(*grandList) {
@@ -455,6 +621,7 @@ func (d *OutlineDoc) BackspaceAtStart(id, liveText string) (string, int, bool) {
 	}
 
 	prev := rows[pos-1].Node
+	d.RecordStructuralUndo(id, 0, id, liveText)
 	joinCaret := len([]rune(prev.Content))
 	merged := prev.Content + liveText
 

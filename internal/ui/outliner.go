@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/choice"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
@@ -274,6 +275,8 @@ func renderEditingBlock(c *ui.Context, s *app.State, doc *app.OutlineDoc, node *
 	}
 
 	if in.Changed() {
+		doc.RecordTextEditUndo(node.ID, doc.LastFocusedText, node.Content, doc.LastSelEnd)
+		doc.LastFocusedText = node.Content
 		if doc.Store != nil {
 			_ = doc.Store.UpdateBlockContent(node.ID, node.Content)
 			if doc.OnLinksChanged != nil {
@@ -283,6 +286,7 @@ func renderEditingBlock(c *ui.Context, s *app.State, doc *app.OutlineDoc, node *
 	}
 
 	if in.Focused() {
+		s.ActiveOutlinePageID = doc.PageID
 		doc.LastSelStart, doc.LastSelEnd = in.TextSelection()
 		doc.LastFocusedText = node.Content
 	} else if in.FocusLeft() && doc.PendingFocusID == "" && doc.FocusedID == node.ID {
@@ -296,6 +300,36 @@ func renderEditingBlock(c *ui.Context, s *app.State, doc *app.OutlineDoc, node *
 	}
 
 	in.OnTextKey(func(k ui.TextKey) bool {
+		// Outline-level Undo / Redo (⌘Z / ⇧⌘Z): handles both intra-block text edits and deleted/split/moved blocks.
+		if k.Key == ui.KeyZ && (k.Mods == ui.Cmd || k.Mods == ui.Cmd|ui.Shift) {
+			if k.Mods == ui.Cmd {
+				live := k.Text()
+				if live != doc.LastFocusedText {
+					doc.RecordTextEditUndo(node.ID, doc.LastFocusedText, live, doc.LastSelEnd)
+					node.Content = live
+					doc.LastFocusedText = live
+				}
+				if doc.Undo() {
+					if doc.FocusedID == node.ID {
+						if cur := doc.ByID[node.ID]; cur != nil {
+							k.SetText(cur.Content)
+						}
+					}
+					return true
+				}
+				return false
+			}
+			if doc.Redo() {
+				if doc.FocusedID == node.ID {
+					if cur := doc.ByID[node.ID]; cur != nil {
+						k.SetText(cur.Content)
+					}
+				}
+				return true
+			}
+			return false
+		}
+
 		// Keyboard completion when typing inside an open [[query
 		if k.Key == ui.KeyTab && k.Mods == 0 {
 			live := k.Text()
@@ -424,13 +458,13 @@ func renderDisplayBlock(c *ui.Context, s *app.State, doc *app.OutlineDoc, node *
 			box := ui.ButtonBase(c.Key("disp-"+node.ID)).Label(m.OutlinerEditTask()).Row().
 				Grow(1).Basis(0).MinWidth(0).MinHeight(22).Gap(6).
 				AlignItems(ui.Center).Justify(ui.Start).Cursor(ui.CursorText)
-			linkClicked := ""
+			linkClicked, urlClicked := "", ""
 			box.Children(func() {
 				ui.Column(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
 					if checked {
 						ui.Text(c, meta.Title).FontSize(bodyFontSize(s)).LineHeight(1.6).TextColor(tk.TextDescription)
 					} else {
-						linkClicked = renderInlineTokens(c, s, meta.Title, tk)
+						linkClicked, urlClicked = renderInlineTokens(c, s, meta.Title, tk)
 					}
 				})
 				if meta.Priority > 0 {
@@ -440,9 +474,12 @@ func renderDisplayBlock(c *ui.Context, s *app.State, doc *app.OutlineDoc, node *
 					renderDueTag(c, m, meta.Due, s.TodayJournalTitle(), checked)
 				}
 			})
-			if linkClicked != "" {
+			switch {
+			case linkClicked != "":
 				s.OpenOrCreatePage(linkClicked)
-			} else if box.Clicked() {
+			case urlClicked != "":
+				s.OpenExternalURL(urlClicked)
+			case box.Clicked():
 				doc.RequestFocus(node.ID, -1)
 			}
 		})
@@ -452,11 +489,56 @@ func renderDisplayBlock(c *ui.Context, s *app.State, doc *app.OutlineDoc, node *
 		return
 	}
 
+	// Standalone external URL block -> compact horizontal Bookmark Card (toggleable to compact pill)
+	if rawURL, customLabel, isStandalone := parser.StandaloneURL(node.Content); isStandalone {
+		ui.Column(c.Key("scol-"+node.ID)).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
+			renderStandaloneURLLine(c, s, doc, node, node.ID, rawURL, customLabel, tk)
+		})
+		return
+	}
+
+	// Multi-line block (Shift+Enter): preserve line breaks and upgrade any standalone URL line into a Bookmark Card
+	if strings.Contains(node.Content, "\n") {
+		lines := strings.Split(strings.ReplaceAll(node.Content, "\r\n", "\n"), "\n")
+		ui.Column(c.Key("ml-"+node.ID)).Grow(1).Basis(0).MinWidth(0).Gap(6).AlignItems(ui.Stretch).Children(func() {
+			for i, line := range lines {
+				if rawURL, customLabel, isStandalone := parser.StandaloneURL(line); isStandalone {
+					cardKey := fmt.Sprintf("%s#%d", node.ID, i)
+					renderStandaloneURLLine(c, s, doc, node, cardKey, rawURL, customLabel, tk)
+					continue
+				}
+				lineKey := fmt.Sprintf("disp-%s-%d", node.ID, i)
+				row := ui.ButtonBase(c.Key(lineKey)).Label(m.OutlinerEditBlock()).Row().
+					AlignSelf(ui.Stretch).MinWidth(0).MinHeight(20).
+					AlignItems(ui.Center).Justify(ui.Start).Cursor(ui.CursorText)
+				linkClicked, urlClicked := "", ""
+				row.Children(func() {
+					ui.Column(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
+						if strings.TrimSpace(line) == "" {
+							ui.Text(c, " ").FontSize(bodyFontSize(s)).LineHeight(1.4)
+							return
+						}
+						linkClicked, urlClicked = renderInlineTokens(c, s, line, tk)
+					})
+				})
+				switch {
+				case linkClicked != "":
+					s.OpenOrCreatePage(linkClicked)
+				case urlClicked != "":
+					s.OpenExternalURL(urlClicked)
+				case row.Clicked():
+					doc.RequestFocus(node.ID, -1)
+				}
+			}
+		})
+		return
+	}
+
 	box := ui.ButtonBase(c.Key("disp-"+node.ID)).Label(m.OutlinerEditBlock()).Row().
 		Grow(1).Basis(0).MinWidth(0).MinHeight(22).
 		AlignItems(ui.Center).Justify(ui.Start).Cursor(ui.CursorText)
 
-	linkClicked := ""
+	linkClicked, urlClicked := "", ""
 	box.Children(func() {
 		ui.Column(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
 			if node.Content == "" {
@@ -467,17 +549,43 @@ func renderDisplayBlock(c *ui.Context, s *app.State, doc *app.OutlineDoc, node *
 				}
 				return
 			}
-			linkClicked = renderInlineTokens(c, s, node.Content, tk)
+			linkClicked, urlClicked = renderInlineTokens(c, s, node.Content, tk)
 		})
 	})
 
-	if linkClicked != "" {
+	switch {
+	case linkClicked != "":
 		s.OpenOrCreatePage(linkClicked)
-		return
-	}
-	if box.Clicked() {
+	case urlClicked != "":
+		s.OpenExternalURL(urlClicked)
+	case box.Clicked():
 		doc.RequestFocus(node.ID, -1)
 	}
+}
+
+func renderStandaloneURLLine(c *ui.Context, s *app.State, doc *app.OutlineDoc, node *app.BlockNode, cardKey, rawURL, customLabel string, tk *theme.Tokens) {
+	m := tr(c, s)
+	if !s.URLCardAsPill[cardKey] {
+		renderBookmarkCard(c, s, doc, node, cardKey, rawURL, customLabel, tk)
+		return
+	}
+	ui.Row(c.Key("upill-row-"+cardKey)).AlignSelf(ui.Stretch).MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
+		if renderInlineURLPill(c.Key("upill-"+cardKey), s, rawURL, customLabel, tk) {
+			s.OpenExternalURL(rawURL)
+		}
+		if action.ActionIcon(c.Key("upill-exp-"+cardKey), lucide.Maximize2(), action.ActionIconProps{
+			Size:  theme.Small,
+			Title: m.LinkSwitchToCard(),
+		}).Clicked() {
+			delete(s.URLCardAsPill, cardKey)
+		}
+		if action.ActionIcon(c.Key("upill-ed-"+cardKey), lucide.Pencil(), action.ActionIconProps{
+			Size:  theme.Small,
+			Title: m.LinkEditRaw(),
+		}).Clicked() {
+			doc.RequestFocus(node.ID, -1)
+		}
+	})
 }
 
 func renderPriorityTag(c *ui.Context, prio int) {
@@ -518,19 +626,20 @@ func renderDueTag(c *ui.Context, m locales.Messages, due, today string, done boo
 	display.Tag(c, label, display.TagProps{Color: color, Variant: display.TagFilled})
 }
 
-// renderInlineTokens draws block text with styled [[Page]], #tag, `code`, and ==highlight== pills.
-// Returns the clicked page link title if a [[Page]] pill was clicked this frame.
-func renderInlineTokens(c *ui.Context, s *app.State, content string, tk *theme.Tokens) string {
+// renderInlineTokens draws block text with styled [[Page]], external URL pills, #tag, `code`,
+// and ==highlight== pills. Returns (clickedPageTitle, clickedExternalURL).
+func renderInlineTokens(c *ui.Context, s *app.State, content string, tk *theme.Tokens) (string, string) {
 	fs := bodyFontSize(s)
 	cs := codeFontSize(s)
 	tokens := parser.ParseInline(content)
 	if len(tokens) == 1 && tokens[0].Kind == parser.TokenText {
 		ui.Text(c, content).FontSize(fs).LineHeight(1.6).TextColor(tk.Text)
-		return ""
+		return "", ""
 	}
 
 	linkClicked := ""
-	ui.Row(c).Wrap().AlignItems(ui.Center).Gap(2).AlignSelf(ui.Stretch).Children(func() {
+	urlClicked := ""
+	ui.Row(c).Wrap().AlignItems(ui.Center).Gap(3).AlignSelf(ui.Stretch).Children(func() {
 		for i, tok := range tokens {
 			switch tok.Kind {
 			case parser.TokenText:
@@ -552,6 +661,10 @@ func renderInlineTokens(c *ui.Context, s *app.State, content string, tk *theme.T
 				if pill.Clicked() {
 					linkClicked = tok.Text
 				}
+			case parser.TokenURL:
+				if renderInlineURLPill(c.Key(i), s, tok.URL, tok.Text, tk) {
+					urlClicked = tok.URL
+				}
 			case parser.TokenTag:
 				ui.Row(c.Key(i)).Padding(0, 7).Radius(99).Background(tk.FillSecondary).Children(func() {
 					ui.Text(c, tok.Text).FontSize(max(fs-2, 11)).FontWeight(500).TextColor(tk.TextSecondary)
@@ -568,5 +681,5 @@ func renderInlineTokens(c *ui.Context, s *app.State, content string, tk *theme.T
 			}
 		}
 	})
-	return linkClicked
+	return linkClicked, urlClicked
 }

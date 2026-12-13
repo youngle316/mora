@@ -164,7 +164,6 @@ func renderTypographySettingsCard(c *ui.Context, s *app.State, tk *theme.Tokens)
 				ui.Column(c).Width(200).Shrink(0).AlignItems(ui.Stretch).Children(func() {
 					field.Select(c.Key("sel-fontsize"), &sizeStr, field.SelectProps{
 						Options: sizeOpts,
-						Size:    theme.Small,
 					})
 				})
 				if pt, err := strconv.Atoi(sizeStr); err == nil && pt != s.FontSize {
@@ -184,7 +183,6 @@ func renderTypographySettingsCard(c *ui.Context, s *app.State, tk *theme.Tokens)
 				ui.Column(c).Width(200).Shrink(0).AlignItems(ui.Stretch).Children(func() {
 					field.Select(c.Key("sel-bodyfont"), &bodyFont, field.SelectProps{
 						Options: bodyOpts,
-						Size:    theme.Small,
 					})
 				})
 				if bodyFont != s.BodyFont {
@@ -204,7 +202,6 @@ func renderTypographySettingsCard(c *ui.Context, s *app.State, tk *theme.Tokens)
 				ui.Column(c).Width(200).Shrink(0).AlignItems(ui.Stretch).Children(func() {
 					field.Select(c.Key("sel-codefont"), &codeFont, field.SelectProps{
 						Options: codeOpts,
-						Size:    theme.Small,
 					})
 				})
 				if codeFont != s.CodeFont {

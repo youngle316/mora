@@ -126,5 +126,12 @@
   "attrTypeSelect": "选项",
   "attrTypePageRef": "页面链接",
   "attrTypeDate": "日期",
-  "attrTypeURL": "网址"
+  "attrTypeURL": "网址",
+  "linkSwitchToPill": "切换为紧凑胶囊",
+  "linkSwitchToCard": "展开为书签卡片",
+  "linkRefreshMeta": "重新抓取预览",
+  "linkEditRaw": "编辑原始链接",
+  "menuEdit": "编辑",
+  "menuUndo": "撤销",
+  "menuRedo": "重做"
 }

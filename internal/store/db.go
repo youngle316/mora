@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -149,11 +150,30 @@ CREATE TABLE IF NOT EXISTS app_prefs (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS url_meta (
+  url         TEXT PRIMARY KEY,
+  title       TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  site_name   TEXT NOT NULL DEFAULT '',
+  author      TEXT NOT NULL DEFAULT '',
+  image_url    TEXT NOT NULL DEFAULT '',
+  image_data   BLOB,
+  favicon_data BLOB,
+  status       TEXT NOT NULL DEFAULT 'ok',
+  fetched_at   INTEGER NOT NULL
+);
 `
 
 func (s *Store) migrate() error {
 	if _, err := s.db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)
+	}
+	// Idempotent column migration for existing databases created before favicon_data was added.
+	if _, err := s.db.Exec(`ALTER TABLE url_meta ADD COLUMN favicon_data BLOB`); err != nil {
+		if !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return fmt.Errorf("migrate url_meta favicon_data: %w", err)
+		}
 	}
 	if err := s.ensureInitialPages(); err != nil {
 		return err

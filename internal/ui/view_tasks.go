@@ -33,14 +33,14 @@ func tasksView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 			m.TasksTabAllOpen(tabCounts[2]),
 			m.TasksTabCompleted(tabCounts[3]),
 		}
-		action.Segmented(c, &s.TasksTab, tabLabels, action.SegmentedProps{Size: theme.Small})
+		action.Segmented(c, &s.TasksTab, tabLabels, action.SegmentedProps{})
 
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			prioLabel := m.TasksPrioAll()
 			if s.TaskPrioFilter > 0 {
 				prioLabel = m.TasksPrioOnly(s.TaskPrioFilter)
 			}
-			if action.Button(c, prioLabel, action.ButtonProps{Size: theme.Small}).Clicked() {
+			if action.Button(c, prioLabel, action.ButtonProps{}).Clicked() {
 				s.TaskPrioFilter = (s.TaskPrioFilter + 1) % 4
 			}
 
@@ -49,8 +49,8 @@ func tasksView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 			for _, p := range s.Pages {
 				pageOpts = append(pageOpts, field.SelectOption{Value: p.ID, Label: p.Title})
 			}
-			ui.Column(c).Width(160).AlignItems(ui.Stretch).Children(func() {
-				field.Select(c, &s.TaskPageFilter, field.SelectProps{Options: pageOpts, Size: theme.Small})
+			ui.Column(c).Width(175).AlignItems(ui.Stretch).Children(func() {
+				field.Select(c, &s.TaskPageFilter, field.SelectProps{Options: pageOpts})
 			})
 		})
 	})
@@ -89,8 +89,13 @@ func tasksView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 						ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(3).AlignItems(ui.Stretch).Children(func() {
 							if checked {
 								ui.Text(c, item.Title).FontSize(bodyFontSize(s)).TextColor(tk.TextDescription)
-							} else if clicked := renderInlineTokens(c, s, item.Title, tk); clicked != "" {
-								s.OpenOrCreatePage(clicked)
+							} else {
+								clicked, urlClicked := renderInlineTokens(c, s, item.Title, tk)
+								if clicked != "" {
+									s.OpenOrCreatePage(clicked)
+								} else if urlClicked != "" {
+									s.OpenExternalURL(urlClicked)
+								}
 							}
 
 							crumbBtn := ui.ButtonBase(c.Key("tcrumb-"+item.BlockID)).Label(item.PageTitle).Row().

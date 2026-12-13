@@ -278,6 +278,73 @@ func (s *Store) DeleteBlock(blockID string) error {
 	return tx.Commit()
 }
 
+// ReplacePageBlocks atomically replaces all blocks of pageID with the provided snapshot
+// (ordered parents before children), syncing blocks_fts and outgoing block links.
+// Used by outline Undo/Redo so deleted blocks, subtrees, and IDs are restored intact.
+func (s *Store) ReplacePageBlocks(pageID string, blocks []Block) error {
+	nowTime := time.Now()
+	now := nowTime.UnixMilli()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DELETE FROM blocks_fts WHERE page_id = ?`, pageID); err != nil {
+		return fmt.Errorf("clear blocks_fts: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM links WHERE source_page_id = ? AND source_block_id IS NOT NULL`, pageID); err != nil {
+		return fmt.Errorf("clear block links: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM blocks WHERE page_id = ?`, pageID); err != nil {
+		return fmt.Errorf("clear page blocks: %w", err)
+	}
+
+	for _, b := range blocks {
+		if b.ID == "" {
+			b.ID = newID("blk")
+		}
+		if b.PageID == "" {
+			b.PageID = pageID
+		}
+		if b.CreatedAt == 0 {
+			b.CreatedAt = now
+		}
+		b.UpdatedAt = now
+
+		taskStatus, taskPrio, taskDue := taskColumnValues(b.Content, nowTime)
+		var parentVal any
+		if b.ParentID != "" {
+			parentVal = b.ParentID
+		}
+		collapsedInt := 0
+		if b.Collapsed {
+			collapsedInt = 1
+		}
+
+		if _, err := tx.Exec(`
+			INSERT INTO blocks (id, page_id, parent_id, sort_key, content, collapsed, task_status, task_prio, task_due, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, b.ID, b.PageID, parentVal, b.SortKey, b.Content, collapsedInt, taskStatus, taskPrio, taskDue, b.CreatedAt, b.UpdatedAt); err != nil {
+			return fmt.Errorf("restore block %q: %w", b.ID, err)
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO blocks_fts (block_id, page_id, content) VALUES (?, ?, ?)
+		`, b.ID, b.PageID, b.Content); err != nil {
+			return fmt.Errorf("restore blocks_fts %q: %w", b.ID, err)
+		}
+		if err := syncBlockLinksTx(tx, b.ID, b.PageID, b.Content, now); err != nil {
+			return err
+		}
+	}
+
+	if _, err := tx.Exec(`UPDATE pages SET updated_at = ? WHERE id = ?`, now, pageID); err != nil {
+		return fmt.Errorf("touch page: %w", err)
+	}
+	return tx.Commit()
+}
+
 // SearchBlocks queries blocks_fts via trigram match (or LIKE fallback for <3-char queries).
 func (s *Store) SearchBlocks(query string, limit int) ([]Block, error) {
 	if limit <= 0 {
