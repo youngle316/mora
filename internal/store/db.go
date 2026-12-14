@@ -176,6 +176,11 @@ CREATE TABLE IF NOT EXISTS sync_applied_files (
   file_key   TEXT PRIMARY KEY,
   applied_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS sync_page_aliases (
+  old_id       TEXT PRIMARY KEY,
+  canonical_id TEXT NOT NULL
+);
 `
 
 func (s *Store) migrate() error {
@@ -203,6 +208,9 @@ func (s *Store) migrate() error {
 		}
 	}
 	if err := s.initSyncClock(); err != nil {
+		return err
+	}
+	if err := s.normalizeJournalPages(); err != nil {
 		return err
 	}
 	if err := s.ensureInitialPages(); err != nil {

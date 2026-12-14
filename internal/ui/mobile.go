@@ -737,7 +737,7 @@ func MobileSettingsView(c *ui.Context, s *app.State) {
 					ui.Text(c, m.SettingsCurrentVersion()).FontSize(14).FontWeight(500).TextColor(tk.Text)
 					ver := s.AppVersion
 					if ver == "" {
-						ver = "0.2.0"
+						ver = "0.2.1"
 					}
 					ui.Text(c, "v"+ver).FontSize(13).TextColor(tk.TextDescription)
 				})

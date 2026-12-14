@@ -473,3 +473,126 @@ func TestLocalDirRemoteEndToEnd(t *testing.T) {
 		t.Fatalf("iphone blocks via LocalDirRemote = %+v, err=%v", blks, err)
 	}
 }
+
+func TestLegacyUUIDJournalAndSameTitleMergeNoConflictPage(t *testing.T) {
+	ctx := context.Background()
+	remote := NewMemoryRemote()
+
+	// 1. Simulate an existing Mac DB with a legacy UUID journal page ("2026-12-12")
+	//    and an empty duplicate "2026-12-12 (conflict)" page created before this fix.
+	macPath := filepath.Join(t.TempDir(), "legacy-mac.db")
+	mac1, err := store.Open(macPath)
+	if err != nil {
+		t.Fatalf("open mac1: %v", err)
+	}
+	// Inject legacy UUID journal + conflict duplicate directly via raw snapshot apply / SQL.
+	legacyID := "page-01a27012-legacy-uuid"
+	_, err = mac1.ApplySyncSnapshot(store.SyncSnapshot{
+		Pages: []store.SyncPageRecord{
+			{ID: "page-journal-2026-12-12", Title: "2026-12-12 (conflict)", IsJournal: true, JournalDay: "2026-12-12", SyncHLC: "1797220126525-0000-ios"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("seed conflict journal: %v", err)
+	}
+	// Add real user note on canonical page and verify reopening normalizes title cleanly.
+	_, err = mac1.InsertBlock(store.Block{PageID: "page-journal-2026-12-12", SortKey: "V", Content: "Real note on Dec 12"})
+	if err != nil {
+		t.Fatalf("insert real note: %v", err)
+	}
+	_ = mac1.Close()
+
+	// Reopening runs migrate() -> normalizeJournalPages(), clearing any "(conflict)" title.
+	mac, err := store.Open(macPath)
+	if err != nil {
+		t.Fatalf("reopen mac: %v", err)
+	}
+	defer mac.Close()
+
+	pages, _ := mac.ListPages()
+	for _, p := range pages {
+		if strings.Contains(p.Title, "(conflict)") {
+			t.Fatalf("expected conflict suffix cleaned on reopen, still saw %+v", p)
+		}
+	}
+
+	// 2. Simulate an incoming remote batch from an older device whose journal still has legacyUUID.
+	iphone := openTestDevice(t, "same-title-ios")
+	_, err = iphone.ApplyRemoteOps([]store.OutboxOp{
+		{
+			HLC:    "1797220200000-0001-oldmac",
+			Table:  "pages",
+			RowID:  legacyID,
+			Kind:   "upsert",
+			Payload: map[string]any{
+				"title":       "2026-12-12",
+				"is_journal":  true,
+				"journal_day": "2026-12-12",
+			},
+		},
+		{
+			HLC:   "1797220200001-0001-oldmac",
+			Table: "blocks",
+			RowID: "blk-legacy-note-1",
+			Kind:  "upsert",
+			Payload: map[string]any{
+				"page_id":  legacyID,
+				"sort_key": "V",
+				"content":  "Note from legacy UUID journal",
+			},
+		},
+	}, "ops/oldmac/test.jsonl.gz")
+	if err != nil {
+		t.Fatalf("ApplyRemoteOps legacy journal: %v", err)
+	}
+	blks, err := iphone.ListBlocksByPage("page-journal-2026-12-12")
+	if err != nil || len(blks) != 1 || blks[0].Content != "Note from legacy UUID journal" {
+		t.Fatalf("expected legacy UUID block folded into canonical journal page, got %+v (err=%v)", blks, err)
+	}
+
+	// 3. Simulate two devices offline creating the SAME normal page title ("Shared Ideas") independently.
+	macPage, err := mac.CreatePage("Shared Ideas")
+	if err != nil {
+		t.Fatalf("mac CreatePage: %v", err)
+	}
+	_, _ = mac.InsertBlock(store.Block{PageID: macPage.ID, SortKey: "V", Content: "Idea from Mac"})
+
+	iosPage, err := iphone.CreatePage("Shared Ideas")
+	if err != nil {
+		t.Fatalf("iphone CreatePage: %v", err)
+	}
+	_, _ = iphone.InsertBlock(store.Block{PageID: iosPage.ID, SortKey: "V", Content: "Idea from iPhone"})
+
+	macSync := New(mac, remote, Options{})
+	iosSync := New(iphone, remote, Options{})
+	if _, err := macSync.SyncOnce(ctx); err != nil {
+		t.Fatalf("mac sync: %v", err)
+	}
+	if _, err := iosSync.SyncOnce(ctx); err != nil {
+		t.Fatalf("ios sync: %v", err)
+	}
+	if _, err := macSync.SyncOnce(ctx); err != nil {
+		t.Fatalf("mac pull: %v", err)
+	}
+
+	// Neither device should have any "(conflict)" page, and both should have both ideas under "Shared Ideas"!
+	for name, st := range map[string]*store.Store{"mac": mac, "iphone": iphone} {
+		ps, _ := st.ListPages()
+		var sharedID string
+		for _, p := range ps {
+			if strings.Contains(p.Title, "(conflict)") {
+				t.Fatalf("%s unexpectedly created conflict page: %+v", name, p)
+			}
+			if p.Title == "Shared Ideas" {
+				sharedID = p.ID
+			}
+		}
+		if sharedID == "" {
+			t.Fatalf("%s missing Shared Ideas page", name)
+		}
+		sBlks, _ := st.ListBlocksByPage(sharedID)
+		if len(sBlks) != 2 {
+			t.Fatalf("%s expected 2 merged blocks in Shared Ideas, got %d: %+v", name, len(sBlks), sBlks)
+		}
+	}
+}

@@ -56,7 +56,7 @@ func main() {
 	}
 	appVer := mygo.App.Version()
 	if appVer == "" {
-		appVer = "0.2.0"
+		appVer = "0.2.1"
 	}
 	state.AppVersion = appVer
 	updSvc := updater.New(appVer)

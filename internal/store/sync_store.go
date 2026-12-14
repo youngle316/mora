@@ -340,9 +340,10 @@ func (s *Store) ApplySyncSnapshot(snap SyncSnapshot) (SyncApplyResult, error) {
 		return res, err
 	}
 
+	pageRemap := map[string]string{}
 	for _, p := range snap.Pages {
 		s.ObserveHLC(p.SyncHLC)
-		changed, err := s.mergePageTx(tx, p, now)
+		changed, err := s.mergePageTx(tx, p, now, pageRemap)
 		if err != nil {
 			return res, err
 		}
@@ -354,6 +355,16 @@ func (s *Store) ApplySyncSnapshot(snap SyncSnapshot) (SyncApplyResult, error) {
 	orderedBlocks := topoSortSyncBlocks(snap.Blocks)
 	touchedBlocks := map[string]bool{}
 	for _, b := range orderedBlocks {
+		if b.PageID != "" {
+			mapped := resolvePageAliasTx(tx, b.PageID, pageRemap)
+			if mapped != b.PageID {
+				// Skip redundant empty placeholder blocks when folding merged duplicate pages.
+				if strings.TrimSpace(b.Content) == "" && b.ParentID == "" && pageHasActiveBlocksTx(tx, mapped) {
+					continue
+				}
+				b.PageID = mapped
+			}
+		}
 		s.ObserveHLC(b.ContentHLC)
 		s.ObserveHLC(b.PosHLC)
 		s.ObserveHLC(b.CollapsedHLC)
@@ -373,6 +384,9 @@ func (s *Store) ApplySyncSnapshot(snap SyncSnapshot) (SyncApplyResult, error) {
 
 	touchedAttrPages := map[string]bool{}
 	for _, a := range snap.Attributes {
+		if a.PageID != "" {
+			a.PageID = resolvePageAliasTx(tx, a.PageID, pageRemap)
+		}
 		s.ObserveHLC(a.SyncHLC)
 		changed, err := s.mergeAttributeTx(tx, a, now)
 		if err != nil {
@@ -429,9 +443,10 @@ func (s *Store) ApplyRemoteOps(ops []OutboxOp, fileKey string) (SyncApplyResult,
 		}
 	}
 
+	pageRemap := map[string]string{}
 	for _, op := range pageOps {
 		p := pageRecordFromOp(op)
-		changed, err := s.mergePageTx(tx, p, now)
+		changed, err := s.mergePageTx(tx, p, now, pageRemap)
 		if err != nil {
 			return res, err
 		}
@@ -442,6 +457,21 @@ func (s *Store) ApplyRemoteOps(ops []OutboxOp, fileKey string) (SyncApplyResult,
 
 	touchedBlocks := map[string]bool{}
 	for _, op := range blockOps {
+		if origPID := strField(op.Payload, "page_id"); origPID != "" {
+			mapped := resolvePageAliasTx(tx, origPID, pageRemap)
+			if mapped != origPID {
+				if op.Kind == "upsert" && strings.TrimSpace(strField(op.Payload, "content")) == "" &&
+					strField(op.Payload, "parent_id") == "" && pageHasActiveBlocksTx(tx, mapped) {
+					continue
+				}
+				cloned := make(map[string]any, len(op.Payload))
+				for k, v := range op.Payload {
+					cloned[k] = v
+				}
+				cloned["page_id"] = mapped
+				op.Payload = cloned
+			}
+		}
 		changed, conflict, err := s.mergeBlockOpTx(tx, op, nowTime)
 		if err != nil {
 			return res, err
@@ -458,6 +488,9 @@ func (s *Store) ApplyRemoteOps(ops []OutboxOp, fileKey string) (SyncApplyResult,
 	touchedAttrPages := map[string]bool{}
 	for _, op := range attrOps {
 		a := attrRecordFromOp(op)
+		if a.PageID != "" {
+			a.PageID = resolvePageAliasTx(tx, a.PageID, pageRemap)
+		}
 		changed, err := s.mergeAttributeTx(tx, a, now)
 		if err != nil {
 			return res, err
@@ -490,10 +523,255 @@ func (s *Store) ApplyRemoteOps(ops []OutboxOp, fileKey string) (SyncApplyResult,
 	return res, nil
 }
 
-func (s *Store) mergePageTx(tx *sql.Tx, r SyncPageRecord, now int64) (bool, error) {
+// normalizeJournalPages upgrades legacy pre-sync UUID journal pages into deterministic
+// "page-journal-YYYY-MM-DD" IDs and cleanly folds any duplicate "(conflict)" journal pages
+// so every device converges on the same journal page IDs without data loss.
+func (s *Store) normalizeJournalPages() error {
+	rows, err := s.db.Query(`
+		SELECT id, title, COALESCE(journal_day, ''), is_favorite, created_at, updated_at, deleted_at, COALESCE(sync_hlc, '')
+		FROM pages
+		WHERE is_journal = 1
+	`)
+	if err != nil {
+		return err
+	}
+	type jRow struct {
+		id, title, day, hlc       string
+		isFav                     int
+		createdAt, updatedAt, del int64
+	}
+	var all []jRow
+	for rows.Next() {
+		var r jRow
+		if err := rows.Scan(&r.id, &r.title, &r.day, &r.isFav, &r.createdAt, &r.updatedAt, &r.del, &r.hlc); err != nil {
+			rows.Close()
+			return err
+		}
+		all = append(all, r)
+	}
+	rows.Close()
+	if len(all) == 0 {
+		return nil
+	}
+
+	needsWork := false
+	for _, r := range all {
+		day := strings.TrimSpace(r.day)
+		if day == "" {
+			day = stripConflictSuffix(r.title)
+		}
+		if day == "" {
+			continue
+		}
+		canon := JournalPageID(day)
+		if r.id != canon || r.title != day {
+			needsWork = true
+			break
+		}
+	}
+	if !needsWork {
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`PRAGMA defer_foreign_keys = ON;`); err != nil {
+		return err
+	}
+
+	// Group journal rows by day.
+	byDay := map[string][]jRow{}
+	for _, r := range all {
+		day := strings.TrimSpace(r.day)
+		if day == "" {
+			day = stripConflictSuffix(r.title)
+		}
+		if day == "" {
+			continue
+		}
+		byDay[day] = append(byDay[day], r)
+	}
+
+	for day, group := range byDay {
+		canonID := JournalPageID(day)
+		hasCanon := false
+		for _, r := range group {
+			if r.id == canonID {
+				hasCanon = true
+				break
+			}
+		}
+
+		// If canonical row doesn't exist yet, promote the first row's ID directly to canonID.
+		if !hasCanon {
+			src := group[0]
+			if err := renamePageIDTx(tx, src.id, canonID, day); err != nil {
+				return err
+			}
+			_, _ = tx.Exec(`INSERT OR REPLACE INTO sync_page_aliases (old_id, canonical_id) VALUES (?, ?)`, src.id, canonID)
+			group = group[1:]
+		} else {
+			// Ensure canonical row has clean title (free of any "(conflict)" suffix).
+			// Temporarily clear any other row holding `day` title first.
+			for _, r := range group {
+				if r.id != canonID && r.title == day {
+					_, _ = tx.Exec(`UPDATE pages SET title = ? WHERE id = ?`, day+"-legacy-"+r.id, r.id)
+				}
+			}
+			_, _ = tx.Exec(`UPDATE pages SET title = ?, journal_day = ?, deleted_at = 0 WHERE id = ?`, day, day, canonID)
+		}
+
+		// Fold every remaining duplicate row for this day into canonID.
+		for _, dup := range group {
+			if dup.id == canonID {
+				continue
+			}
+			if err := mergeDuplicatePageIntoCanonicalTx(tx, dup.id, canonID); err != nil {
+				return err
+			}
+			_, _ = tx.Exec(`INSERT OR REPLACE INTO sync_page_aliases (old_id, canonical_id) VALUES (?, ?)`, dup.id, canonID)
+		}
+
+		// If canonID has at least one non-empty block, prune redundant empty root placeholder blocks.
+		var nonEmpty int
+		_ = tx.QueryRow(`SELECT COUNT(*) FROM blocks WHERE page_id = ? AND deleted_at = 0 AND TRIM(content) != ''`, canonID).Scan(&nonEmpty)
+		if nonEmpty > 0 {
+			_, _ = tx.Exec(`
+				DELETE FROM blocks_fts WHERE block_id IN (
+					SELECT id FROM blocks b
+					WHERE b.page_id = ? AND b.deleted_at = 0 AND b.parent_id IS NULL AND TRIM(b.content) = ''
+					  AND NOT EXISTS (SELECT 1 FROM blocks c WHERE c.parent_id = b.id AND c.deleted_at = 0)
+				)
+			`, canonID)
+			_, _ = tx.Exec(`
+				DELETE FROM blocks
+				WHERE page_id = ? AND deleted_at = 0 AND parent_id IS NULL AND TRIM(content) = ''
+				  AND NOT EXISTS (SELECT 1 FROM blocks c WHERE c.parent_id = blocks.id AND c.deleted_at = 0)
+			`, canonID)
+		}
+	}
+
+	return tx.Commit()
+}
+
+func stripConflictSuffix(title string) string {
+	t := strings.TrimSpace(title)
+	if idx := strings.Index(t, " (conflict"); idx > 0 {
+		return strings.TrimSpace(t[:idx])
+	}
+	return t
+}
+
+func renamePageIDTx(tx *sql.Tx, oldID, newID, cleanTitle string) error {
+	if oldID == newID {
+		return nil
+	}
+	// Copy row under newID, re-point children, delete oldID.
+	if _, err := tx.Exec(`
+		INSERT INTO pages (id, title, is_journal, journal_day, is_favorite, last_viewed, created_at, updated_at, deleted_at, sync_hlc)
+		SELECT ?, ?, is_journal, ?, is_favorite, last_viewed, created_at, updated_at, deleted_at, sync_hlc
+		FROM pages WHERE id = ?
+	`, newID, cleanTitle+"-tmp-"+newID, cleanTitle, oldID); err != nil {
+		return fmt.Errorf("clone page %s -> %s: %w", oldID, newID, err)
+	}
+	for _, q := range []string{
+		`UPDATE blocks SET page_id = ? WHERE page_id = ?`,
+		`UPDATE page_attributes SET page_id = ? WHERE page_id = ?`,
+		`UPDATE links SET source_page_id = ? WHERE source_page_id = ?`,
+		`UPDATE links SET target_page_id = ? WHERE target_page_id = ?`,
+		`UPDATE blocks_fts SET page_id = ? WHERE page_id = ?`,
+	} {
+		if _, err := tx.Exec(q, newID, oldID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM pages WHERE id = ?`, oldID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE pages SET title = ? WHERE id = ?`, cleanTitle, newID)
+	return err
+}
+
+func mergeDuplicatePageIntoCanonicalTx(tx *sql.Tx, dupID, canonID string) error {
+	if dupID == canonID {
+		return nil
+	}
+	// Preserve favorite flag if either copy was favorited.
+	_, _ = tx.Exec(`
+		UPDATE pages
+		SET is_favorite = MAX(is_favorite, COALESCE((SELECT is_favorite FROM pages WHERE id = ?), 0))
+		WHERE id = ?
+	`, dupID, canonID)
+
+	// Re-point all blocks, attributes, and links to canonID.
+	for _, q := range []string{
+		`UPDATE blocks SET page_id = ? WHERE page_id = ?`,
+		`UPDATE page_attributes SET page_id = ? WHERE page_id = ?`,
+		`UPDATE links SET source_page_id = ? WHERE source_page_id = ?`,
+		`UPDATE links SET target_page_id = ? WHERE target_page_id = ?`,
+		`UPDATE blocks_fts SET page_id = ? WHERE page_id = ?`,
+	} {
+		if _, err := tx.Exec(q, canonID, dupID); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(`DELETE FROM pages WHERE id = ?`, dupID)
+	return err
+}
+
+func resolvePageAliasTx(tx *sql.Tx, pageID string, pageRemap map[string]string) string {
+	cur := pageID
+	for depth := 0; depth < 6; depth++ {
+		if next, ok := pageRemap[cur]; ok && next != cur {
+			cur = next
+			continue
+		}
+		var dbNext string
+		if err := tx.QueryRow(`SELECT canonical_id FROM sync_page_aliases WHERE old_id = ?`, cur).Scan(&dbNext); err == nil && dbNext != "" && dbNext != cur {
+			pageRemap[cur] = dbNext
+			cur = dbNext
+			continue
+		}
+		break
+	}
+	return cur
+}
+
+func pageHasActiveBlocksTx(tx *sql.Tx, pageID string) bool {
+	var n int
+	_ = tx.QueryRow(`SELECT COUNT(*) FROM blocks WHERE page_id = ? AND deleted_at = 0`, pageID).Scan(&n)
+	return n > 0
+}
+
+func (s *Store) mergePageTx(tx *sql.Tx, r SyncPageRecord, now int64, pageRemap map[string]string) (bool, error) {
 	if r.ID == "" {
 		return false, nil
 	}
+	// Canonicalize incoming legacy journal pages into their deterministic ID.
+	if r.IsJournal {
+		day := strings.TrimSpace(r.JournalDay)
+		if day == "" {
+			day = stripConflictSuffix(r.Title)
+		}
+		if day != "" {
+			r.JournalDay = day
+			r.Title = day
+			canonID := JournalPageID(day)
+			if r.ID != canonID {
+				pageRemap[r.ID] = canonID
+				_, _ = tx.Exec(`INSERT OR REPLACE INTO sync_page_aliases (old_id, canonical_id) VALUES (?, ?)`, r.ID, canonID)
+				r.ID = canonID
+			}
+		}
+	}
+	if mapped := resolvePageAliasTx(tx, r.ID, pageRemap); mapped != r.ID {
+		r.ID = mapped
+	}
+
 	var existingHLC string
 	var existingTitle string
 	err := tx.QueryRow(`SELECT title, COALESCE(sync_hlc, '') FROM pages WHERE id = ?`, r.ID).Scan(&existingTitle, &existingHLC)
@@ -531,10 +809,28 @@ func (s *Store) mergePageTx(tx *sql.Tx, r SyncPageRecord, now int64) (bool, erro
 		return false, err
 	}
 
-	title := r.Title
+	title := strings.TrimSpace(r.Title)
 	if title == "" {
 		title = r.ID
 	}
+
+	// If another active page already exists locally with the exact same title,
+	// merge into that page via alias instead of creating a duplicate "(conflict)" page.
+	var sameTitleID, sameTitleHLC string
+	if err := tx.QueryRow(`SELECT id, COALESCE(sync_hlc, '') FROM pages WHERE title = ? AND id != ?`, title, r.ID).
+		Scan(&sameTitleID, &sameTitleHLC); err == nil && sameTitleID != "" {
+		pageRemap[r.ID] = sameTitleID
+		_, _ = tx.Exec(`INSERT OR REPLACE INTO sync_page_aliases (old_id, canonical_id) VALUES (?, ?)`, r.ID, sameTitleID)
+		if r.IsFavorite {
+			_, _ = tx.Exec(`UPDATE pages SET is_favorite = 1 WHERE id = ?`, sameTitleID)
+		}
+		if CompareHLC(r.SyncHLC, sameTitleHLC) > 0 && r.DeletedAt == 0 {
+			_, _ = tx.Exec(`UPDATE pages SET updated_at = MAX(updated_at, ?), deleted_at = 0, sync_hlc = ? WHERE id = ?`,
+				maxInt64(r.UpdatedAt, now), r.SyncHLC, sameTitleID)
+		}
+		return true, nil
+	}
+
 	title, err = resolvePageTitleCollisionTx(tx, r.ID, title)
 	if err != nil {
 		return false, err

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- Automatically migrate legacy pre-sync UUID journal pages into deterministic `page-journal-YYYY-MM-DD` IDs on database open, cleanly merging any duplicate `(conflict)` journal pages and pruning empty placeholder blocks without data loss
+- Merge same-title pages via persistent `sync_page_aliases` during cloud sync instead of creating duplicate `(conflict)` pages when two devices independently create the same page or journal day offline
+
 ## 0.2.0
 
 - Added multi-device **Cloud Sync** powered by immutable per-device OpLog batches and periodic snapshots (`manifest.json` + gzipped JSONL + snapshots), supporting **WebDAV** (NAS / Jianguoyun / Nextcloud), **S3 / Cloudflare R2** (pure-Go AWS SigV4), and **Local Sync Folder**
