@@ -314,6 +314,56 @@ func (msgs Messages) PageFavorited() string {
 	return Catalog.Format(msgs.locale, "pageFavorited", nil)
 }
 
+// PageDelete says "Delete page"
+// in the language the app shows.
+func PageDelete() string { return In(i18n.Locale()).PageDelete() }
+
+// PageDelete says "Delete page"
+// in the language of msgs.
+func (msgs Messages) PageDelete() string {
+	return Catalog.Format(msgs.locale, "pageDelete", nil)
+}
+
+// DeletePageModalTitle says "Delete Page"
+// in the language the app shows.
+func DeletePageModalTitle() string { return In(i18n.Locale()).DeletePageModalTitle() }
+
+// DeletePageModalTitle says "Delete Page"
+// in the language of msgs.
+func (msgs Messages) DeletePageModalTitle() string {
+	return Catalog.Format(msgs.locale, "deletePageModalTitle", nil)
+}
+
+// DeletePageConfirm says "Delete \"{title}\"? All blocks and attributes on this page will be removed."
+// in the language the app shows.
+func DeletePageConfirm(title string) string { return In(i18n.Locale()).DeletePageConfirm(title) }
+
+// DeletePageConfirm says "Delete \"{title}\"? All blocks and attributes on this page will be removed."
+// in the language of msgs.
+func (msgs Messages) DeletePageConfirm(title string) string {
+	return Catalog.Format(msgs.locale, "deletePageConfirm", map[string]any{"title": title})
+}
+
+// DeletePageFailed says "Failed to delete page"
+// in the language the app shows.
+func DeletePageFailed() string { return In(i18n.Locale()).DeletePageFailed() }
+
+// DeletePageFailed says "Failed to delete page"
+// in the language of msgs.
+func (msgs Messages) DeletePageFailed() string {
+	return Catalog.Format(msgs.locale, "deletePageFailed", nil)
+}
+
+// ActionDelete says "Delete"
+// in the language the app shows.
+func ActionDelete() string { return In(i18n.Locale()).ActionDelete() }
+
+// ActionDelete says "Delete"
+// in the language of msgs.
+func (msgs Messages) ActionDelete() string {
+	return Catalog.Format(msgs.locale, "actionDelete", nil)
+}
+
 // PageAddAttribute says "Add attribute"
 // in the language the app shows.
 func PageAddAttribute() string { return In(i18n.Locale()).PageAddAttribute() }

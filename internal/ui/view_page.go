@@ -38,9 +38,11 @@ func pageDetailView(c *ui.Context, s *app.State, tk *theme.Tokens, title string)
 	}
 
 	// Title row + backlink count badge
-	ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-		ui.Text(c, title).FontSize(pageTitleFontSize(s)).FontWeight(700).TextColor(tk.Text)
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Gap(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
+			ui.Text(c, title).FontSize(pageTitleFontSize(s)).FontWeight(700).TextColor(tk.Text)
+		})
+		ui.Row(c).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
 			display.Tag(c, m.BlockCount(len(doc.ByID)), display.TagProps{Variant: display.TagFilled})
 			if blCount > 0 {
 				display.Tag(c, m.BacklinkCount(blCount), display.TagProps{Color: display.TagInfo, Variant: display.TagFilled})

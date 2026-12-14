@@ -390,10 +390,9 @@ func (s *Store) ListPages() ([]Page, error) {
 	return out, rows.Err()
 }
 
-// CreatePage inserts a new non-journal page and returns it.
+// CreatePage inserts a new non-journal page (or resurrects a soft-deleted page with the same title) and returns it.
 func (s *Store) CreatePage(title string) (Page, error) {
 	now := time.Now().UnixMilli()
-	id := newID("page")
 	hlc := s.NextHLC()
 
 	tx, err := s.db.Begin()
@@ -402,6 +401,44 @@ func (s *Store) CreatePage(title string) (Page, error) {
 	}
 	defer tx.Rollback()
 
+	var existingID string
+	var existingCreated, existingDeleted int64
+	err = tx.QueryRow(`SELECT id, created_at, deleted_at FROM pages WHERE title = ?`, title).
+		Scan(&existingID, &existingCreated, &existingDeleted)
+	if err == nil && existingDeleted > 0 {
+		if _, err := tx.Exec(`
+			UPDATE pages
+			SET is_journal = 0, journal_day = NULL, is_favorite = 0, last_viewed = ?, updated_at = ?, deleted_at = 0, sync_hlc = ?
+			WHERE id = ?
+		`, now, now, hlc, existingID); err != nil {
+			return Page{}, err
+		}
+		if err := s.enqueueOutboxTx(tx, hlc, "pages", existingID, "upsert", "", map[string]any{
+			"title":       title,
+			"is_journal":  false,
+			"is_favorite": false,
+			"created_at":  existingCreated,
+			"updated_at":  now,
+			"deleted_at":  int64(0),
+		}, now); err != nil {
+			return Page{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return Page{}, err
+		}
+		return Page{
+			ID:         existingID,
+			Title:      title,
+			LastViewed: now,
+			CreatedAt:  existingCreated,
+			UpdatedAt:  now,
+		}, nil
+	}
+	if err != nil && err != sql.ErrNoRows {
+		return Page{}, err
+	}
+
+	id := newID("page")
 	_, err = tx.Exec(
 		`INSERT INTO pages (id, title, is_journal, is_favorite, last_viewed, created_at, updated_at, deleted_at, sync_hlc)
 		 VALUES (?, ?, 0, 0, ?, ?, ?, 0, ?)`,
@@ -430,6 +467,122 @@ func (s *Store) CreatePage(title string) (Page, error) {
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}, nil
+}
+
+// DeletePage soft-deletes a page along with all of its active blocks and attributes,
+// cleans up FTS5 and links entries, and enqueues sync tombstones for multi-device propagation.
+func (s *Store) DeletePage(pageID string) error {
+	if strings.TrimSpace(pageID) == "" {
+		return nil
+	}
+	now := time.Now().UnixMilli()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var title, journalDay string
+	var isJ int
+	var createdAt int64
+	if err := tx.QueryRow(`
+		SELECT title, is_journal, COALESCE(journal_day, ''), created_at
+		FROM pages
+		WHERE id = ? AND deleted_at = 0
+	`, pageID).Scan(&title, &isJ, &journalDay, &createdAt); err != nil {
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		return err
+	}
+
+	// Collect active block IDs on this page so each receives a sync tombstone.
+	blkRows, err := tx.Query(`SELECT id FROM blocks WHERE page_id = ? AND deleted_at = 0`, pageID)
+	if err != nil {
+		return fmt.Errorf("list page blocks for delete: %w", err)
+	}
+	var blockIDs []string
+	for blkRows.Next() {
+		var bid string
+		if err := blkRows.Scan(&bid); err != nil {
+			blkRows.Close()
+			return err
+		}
+		blockIDs = append(blockIDs, bid)
+	}
+	blkRows.Close()
+
+	// Collect active attributes on this page so each receives a sync tombstone.
+	attrRows, err := tx.Query(`SELECT id, attr_key FROM page_attributes WHERE page_id = ? AND deleted_at = 0`, pageID)
+	if err != nil {
+		return fmt.Errorf("list page attributes for delete: %w", err)
+	}
+	type deadAttr struct{ id, key string }
+	var attrs []deadAttr
+	for attrRows.Next() {
+		var a deadAttr
+		if err := attrRows.Scan(&a.id, &a.key); err != nil {
+			attrRows.Close()
+			return err
+		}
+		attrs = append(attrs, a)
+	}
+	attrRows.Close()
+
+	if _, err := tx.Exec(`DELETE FROM blocks_fts WHERE page_id = ?`, pageID); err != nil {
+		return fmt.Errorf("clear page blocks_fts: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM links WHERE source_page_id = ? OR target_page_id = ?`, pageID, pageID); err != nil {
+		return fmt.Errorf("clear page links: %w", err)
+	}
+
+	for _, bid := range blockIDs {
+		hlc := s.NextHLC()
+		if _, err := tx.Exec(`UPDATE blocks SET deleted_at = ?, deleted_hlc = ?, updated_at = ? WHERE id = ?`, now, hlc, now, bid); err != nil {
+			return fmt.Errorf("soft-delete block %q: %w", bid, err)
+		}
+		if err := s.enqueueOutboxTx(tx, hlc, "blocks", bid, "delete", "", map[string]any{
+			"page_id":    pageID,
+			"deleted_at": now,
+		}, now); err != nil {
+			return err
+		}
+	}
+
+	for _, a := range attrs {
+		hlc := s.NextHLC()
+		if _, err := tx.Exec(`UPDATE page_attributes SET deleted_at = ?, updated_at = ?, sync_hlc = ? WHERE id = ?`, now, now, hlc, a.id); err != nil {
+			return fmt.Errorf("soft-delete attribute %q: %w", a.id, err)
+		}
+		if err := s.enqueueOutboxTx(tx, hlc, "page_attributes", a.id, "delete", "", map[string]any{
+			"page_id":    pageID,
+			"attr_key":   a.key,
+			"deleted_at": now,
+		}, now); err != nil {
+			return err
+		}
+	}
+
+	pageHLC := s.NextHLC()
+	if _, err := tx.Exec(`
+		UPDATE pages SET deleted_at = ?, is_favorite = 0, updated_at = ?, sync_hlc = ? WHERE id = ?
+	`, now, now, pageHLC, pageID); err != nil {
+		return fmt.Errorf("soft-delete page %q: %w", pageID, err)
+	}
+	if err := s.enqueueOutboxTx(tx, pageHLC, "pages", pageID, "delete", "", map[string]any{
+		"title":       title,
+		"is_journal":  isJ != 0,
+		"journal_day": journalDay,
+		"is_favorite": false,
+		"created_at":  createdAt,
+		"updated_at":  now,
+		"deleted_at":  now,
+	}, now); err != nil {
+		return err
+	}
+
+	return tx.Commit()
 }
 
 // JournalMode returns the active SQLite journal_mode (e.g. "wal").

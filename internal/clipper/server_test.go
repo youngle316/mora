@@ -265,3 +265,38 @@ func TestServerHTTPAndOriginGuard(t *testing.T) {
 		t.Fatalf("expected OnOpenPage to receive title, got status=%d title=%q", respOpen.StatusCode, openedTitle)
 	}
 }
+
+func TestClipSkipsDuplicateDescriptionMatchingFirstBlock(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open memory store: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	res, err := Clip(st, ClipRequest{
+		Title:       "Writing by Hand is Good for your Brain",
+		URL:         "https://nealstephenson.substack.com/p/writing-by-hand",
+		Description: "Because I am known to write using a fountain pen on paper, a number of people have pointed me to this post and its underlying research.",
+		IncludeContent: true,
+		Blocks: []BlockInput{
+			{Content: "Because I am known to write using a fountain pen on paper, a number of people have pointed me to [this post](https://example.com/1) and [its underlying research](https://example.com/2). I won’t rehash what is said in those sources."},
+			{Content: "Second paragraph here."},
+		},
+	}, now)
+	if err != nil {
+		t.Fatalf("Clip failed: %v", err)
+	}
+
+	blocks, err := st.ListBlocksByPage(res.PageID)
+	if err != nil {
+		t.Fatalf("ListBlocksByPage: %v", err)
+	}
+	// Expect only ## Content + 2 content paragraphs (no duplicate > description quote).
+	if len(blocks) != 3 {
+		t.Fatalf("expected 3 blocks without duplicate summary quote, got %d: %+v", len(blocks), blocks)
+	}
+	if blocks[0].Content != "## Content" {
+		t.Fatalf("expected first block to be ## Content, got %q", blocks[0].Content)
+	}
+}

@@ -123,6 +123,7 @@ func Root(c *ui.Context, s *app.State) {
 		})
 		cmdKModal(c, s, tk)
 		newPageModal(c, s, tk)
+		deletePageModal(c, s, tk)
 		if s.PendingToast != "" {
 			m := tr(c, s)
 			title := s.PendingToastTitle
@@ -472,23 +473,31 @@ func contentHeaderRight(c *ui.Context, s *app.State, cur app.Route, tk *theme.To
 			}
 		case app.RoutePage:
 			if p, ok := s.PageByTitle(cur.PageTitle); ok {
-				label := m.PageFavorite()
-				starIcon := lucide.Star()
-				if p.IsFavorite {
-					label = m.PageFavorited()
-					starIcon = starFilledSVG
-				}
-				favBtn := action.ActionIcon(c.Key("page-fav-"+p.ID), starIcon, action.ActionIconProps{
-					Size:   theme.Small,
-					Title:  label,
-					Active: p.IsFavorite,
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+					label := m.PageFavorite()
+					starIcon := lucide.Star()
+					if p.IsFavorite {
+						label = m.PageFavorited()
+						starIcon = starFilledSVG
+					}
+					favBtn := action.ActionIcon(c.Key("page-fav-"+p.ID), starIcon, action.ActionIconProps{
+						Size:   theme.Small,
+						Title:  label,
+						Active: p.IsFavorite,
+					})
+					if p.IsFavorite {
+						favBtn.TextColor(tk.Warning)
+					}
+					if favBtn.Clicked() {
+						s.ToggleFavorite(p.ID)
+					}
+					if action.ActionIcon(c.Key("page-del-"+p.ID), lucide.Trash2(), action.ActionIconProps{
+						Size:  theme.Small,
+						Title: m.PageDelete(),
+					}).Clicked() {
+						s.RequestDeletePage(p.ID, p.Title)
+					}
 				})
-				if p.IsFavorite {
-					favBtn.TextColor(tk.Warning)
-				}
-				if favBtn.Clicked() {
-					s.ToggleFavorite(p.ID)
-				}
 			}
 		case app.RouteAllPages:
 			if action.Button(c, m.AllPagesNewPage(), action.ButtonProps{Variant: action.Primary, Size: theme.Small}).Clicked() {
@@ -505,21 +514,22 @@ func allPagesView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 	ui.Column(c).Gap(4).Children(func() {
 		for _, p := range s.Pages {
 			row := ui.ButtonBase(c.Key("all-"+p.ID)).Label(p.Title).Row().Height(40).Padding(0, 12).
-				AlignItems(ui.Center).Justify(ui.SpaceBetween).Radius(tk.BorderRadius).
+				Gap(10).AlignItems(ui.Center).Justify(ui.SpaceBetween).Radius(tk.BorderRadius).
 				Border(1, tk.BorderSecondary).Cursor(ui.CursorPointer)
 			if row.Hovered() {
 				row.Background(tk.FillTertiary)
 			}
+			deleteClicked := false
 			row.Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Grow(1).Basis(0).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
 					icon := lucide.FileText()
 					if p.IsJournal {
 						icon = lucide.Calendar()
 					}
-					ui.Icon(c, icon).FontSize(15).TextColor(tk.TextDescription)
-					ui.Text(c, p.Title).FontSize(14).FontWeight(500).TextColor(tk.Text)
+					ui.Icon(c, icon).FontSize(15).TextColor(tk.TextDescription).Shrink(0)
+					ui.Text(c, p.Title).FontSize(14).FontWeight(500).TextColor(tk.Text).SingleLine()
 				})
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
 					if n := s.BacklinkCounts[p.ID]; n > 0 {
 						display.Tag(c, m.RefCountShort(n), display.TagProps{Color: display.TagInfo, Variant: display.TagFilled})
 					}
@@ -528,9 +538,17 @@ func allPagesView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 					} else if p.IsFavorite {
 						ui.Icon(c, starFilledSVG).FontSize(13).TextColor(tk.Warning)
 					}
+					if action.ActionIcon(c.Key("all-del-"+p.ID), lucide.Trash2(), action.ActionIconProps{
+						Size:  theme.Small,
+						Title: m.PageDelete(),
+					}).Clicked() {
+						deleteClicked = true
+					}
 				})
 			})
-			if row.Clicked() {
+			if deleteClicked {
+				s.RequestDeletePage(p.ID, p.Title)
+			} else if row.Clicked() {
 				s.OpenPage(p.Title)
 			}
 		}
@@ -795,6 +813,22 @@ func newPageModal(c *ui.Context, s *app.State, tk *theme.Tokens) {
 			}
 			s.NewPageTitle = ""
 			s.NewPageOpen = false
+		}
+	}
+}
+
+func deletePageModal(c *ui.Context, s *app.State, tk *theme.Tokens) {
+	m := tr(c, s)
+	if feedback.Modal(c, &s.DeletePageOpen, feedback.ModalProps{
+		Title:      m.DeletePageModalTitle(),
+		Width:      420,
+		OkText:     m.ActionDelete(),
+		CancelText: m.ActionCancel(),
+	}, func() {
+		ui.Text(c, m.DeletePageConfirm(s.DeletePageTitle)).FontSize(13).TextColor(tk.TextSecondary)
+	}) {
+		if err := s.ConfirmDeletePage(); err != nil {
+			feedback.ShowToast(c, feedback.ToastProps{Title: m.DeletePageFailed(), Description: err.Error(), Type: feedback.ToastError})
 		}
 	}
 }

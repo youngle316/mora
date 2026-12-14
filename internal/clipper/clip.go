@@ -3,6 +3,7 @@ package clipper
 import (
 	"errors"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -384,9 +385,10 @@ func appendClipBlocks(st *store.Store, pageID, cleanURL string, req ClipRequest)
 	note := strings.TrimSpace(req.Note)
 	hasContentBlocks := req.IncludeContent && len(req.Blocks) > 0
 
-	// On a fresh/empty page, add a clean summary quote (or URL bookmark card if no text content at all).
+	// On a fresh/empty page, add a clean summary quote unless it duplicates the opening content block
+	// (e.g., Substack/Medium/WordPress often set meta description to the exact first paragraph).
 	if !hasNonEmpty {
-		if desc != "" {
+		if desc != "" && !(hasContentBlocks && isDuplicateOfFirstBlock(desc, req.Blocks)) {
 			if _, err := insertBlock("", "> "+desc); err != nil {
 				return added, err
 			}
@@ -507,6 +509,58 @@ func appendJournalBacklink(st *store.Store, today, targetTitle string) (bool, er
 		return false, err
 	}
 	return true, nil
+}
+
+var mdLinkStripRe = regexp.MustCompile(`\[([^\]]+)\]\(https?://[^)]+\)`)
+
+func normalizeForCompare(s string) string {
+	s = mdLinkStripRe.ReplaceAllString(s, "$1")
+	s = strings.NewReplacer(
+		"\u2019", "'",
+		"\u2018", "'",
+		"\u201c", `"`,
+		"\u201d", `"`,
+		"*", "",
+		"~", "",
+		"`", "",
+	).Replace(s)
+	s = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), ">"))
+	s = strings.ToLower(strings.Join(strings.Fields(s), " "))
+	s = strings.TrimRight(s, ".… ")
+	return s
+}
+
+func firstProseBlock(blocks []BlockInput) string {
+	for _, b := range blocks {
+		t := strings.TrimSpace(b.Content)
+		if t != "" && !strings.HasPrefix(t, "# ") && !strings.HasPrefix(t, "## ") && !strings.HasPrefix(t, "### ") {
+			return t
+		}
+		if len(b.Children) > 0 {
+			if inner := firstProseBlock(b.Children); inner != "" {
+				return inner
+			}
+		}
+	}
+	return ""
+}
+
+func isDuplicateOfFirstBlock(desc string, blocks []BlockInput) bool {
+	d := normalizeForCompare(desc)
+	if len(d) < 20 {
+		return false
+	}
+	first := normalizeForCompare(firstProseBlock(blocks))
+	if first == "" {
+		return false
+	}
+	if first == d || strings.HasPrefix(first, d) || strings.HasPrefix(d, first) {
+		return true
+	}
+	if len(d) >= 32 && strings.Contains(first, d) {
+		return true
+	}
+	return false
 }
 
 func splitParagraphs(s string) []string {

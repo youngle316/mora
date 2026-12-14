@@ -117,8 +117,11 @@ type State struct {
 	CmdKQuery string
 	CmdKTab   int // 0=All, 1=Pages, 2=Blocks, 3=Tasks
 
-	NewPageOpen  bool
-	NewPageTitle string
+	NewPageOpen     bool
+	NewPageTitle    string
+	DeletePageOpen  bool
+	DeletePageID    string
+	DeletePageTitle string
 
 	ShowBrackets    bool
 	Appearance      Appearance
@@ -1174,5 +1177,76 @@ func (s *State) CreateAndOpenPage(title string) error {
 		s.Pages = append([]store.Page{{ID: "mem-" + title, Title: title}}, s.Pages...)
 	}
 	s.OpenPage(title)
+	return nil
+}
+
+// RequestDeletePage opens the delete confirmation modal for a page.
+func (s *State) RequestDeletePage(pageID, title string) {
+	if pageID == "" {
+		return
+	}
+	s.DeletePageID = pageID
+	s.DeletePageTitle = title
+	s.DeletePageOpen = true
+}
+
+// ConfirmDeletePage deletes the pending page, removes it from cached outlines and history,
+// and navigates away if the user is currently viewing it.
+func (s *State) ConfirmDeletePage() error {
+	pageID := s.DeletePageID
+	title := s.DeletePageTitle
+	s.DeletePageOpen = false
+	s.DeletePageID = ""
+	s.DeletePageTitle = ""
+	if pageID == "" {
+		return nil
+	}
+	if s.Store != nil {
+		if err := s.Store.DeletePage(pageID); err != nil {
+			return err
+		}
+	} else {
+		filtered := s.Pages[:0]
+		for _, p := range s.Pages {
+			if p.ID != pageID {
+				filtered = append(filtered, p)
+			}
+		}
+		s.Pages = filtered
+	}
+	delete(s.Outlines, pageID)
+	if s.ActiveOutlinePageID == pageID {
+		s.ActiveOutlinePageID = ""
+	}
+
+	// Prune deleted page from navigation history and navigate to All Pages if currently viewing it.
+	cur := s.Current()
+	viewingDeleted := cur.Kind == RoutePage && cur.PageTitle == title
+	if len(s.History) > 0 {
+		newHist := make([]Route, 0, len(s.History))
+		newAt := s.At
+		for i, r := range s.History {
+			if r.Kind == RoutePage && r.PageTitle == title {
+				if i <= s.At && newAt > 0 {
+					newAt--
+				}
+				continue
+			}
+			newHist = append(newHist, r)
+		}
+		if len(newHist) == 0 {
+			newHist = []Route{{Kind: RouteAllPages}}
+			newAt = 0
+		} else if newAt >= len(newHist) {
+			newAt = len(newHist) - 1
+		}
+		s.History = newHist
+		s.At = newAt
+	}
+	if viewingDeleted && s.Current().Kind != RouteAllPages {
+		s.Navigate(Route{Kind: RouteAllPages})
+	}
+
+	s.ReloadPages()
 	return nil
 }

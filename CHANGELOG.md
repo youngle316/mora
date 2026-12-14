@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3
+
+- Added **Delete Page** support in both **All Pages** list and the page detail header with a confirmation modal, soft-deleting page blocks/attributes, cleaning up FTS5 & links, propagating sync tombstones across devices, and allowing same-title recreation
+- Deduplicated clipped article summaries against the opening `## Content` paragraph so Substack/Medium/WordPress articles no longer repeat their first paragraph above `Content`
+- Prevented long page titles from truncating the block count and backlink badges in the page header
+
 ## 0.2.2
 
 - Built-in local Web Clipper HTTP server (`127.0.0.1:27123`, loopback-only with browser-extension origin guard) automatically started on Mora Desktop launch
