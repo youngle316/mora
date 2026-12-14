@@ -1525,3 +1525,503 @@ func SettingsViewReleaseNotes() string { return In(i18n.Locale()).SettingsViewRe
 func (msgs Messages) SettingsViewReleaseNotes() string {
 	return Catalog.Format(msgs.locale, "settingsViewReleaseNotes", nil)
 }
+
+// MobileSearchTitle says "Search"
+// in the language the app shows.
+func MobileSearchTitle() string { return In(i18n.Locale()).MobileSearchTitle() }
+
+// MobileSearchTitle says "Search"
+// in the language of msgs.
+func (msgs Messages) MobileSearchTitle() string {
+	return Catalog.Format(msgs.locale, "mobileSearchTitle", nil)
+}
+
+// MobileDone says "Done"
+// in the language the app shows.
+func MobileDone() string { return In(i18n.Locale()).MobileDone() }
+
+// MobileDone says "Done"
+// in the language of msgs.
+func (msgs Messages) MobileDone() string {
+	return Catalog.Format(msgs.locale, "mobileDone", nil)
+}
+
+// MobileOutdent says "Outdent"
+// in the language the app shows.
+func MobileOutdent() string { return In(i18n.Locale()).MobileOutdent() }
+
+// MobileOutdent says "Outdent"
+// in the language of msgs.
+func (msgs Messages) MobileOutdent() string {
+	return Catalog.Format(msgs.locale, "mobileOutdent", nil)
+}
+
+// MobileIndent says "Indent"
+// in the language the app shows.
+func MobileIndent() string { return In(i18n.Locale()).MobileIndent() }
+
+// MobileIndent says "Indent"
+// in the language of msgs.
+func (msgs Messages) MobileIndent() string {
+	return Catalog.Format(msgs.locale, "mobileIndent", nil)
+}
+
+// MobileTodo says "TODO"
+// in the language the app shows.
+func MobileTodo() string { return In(i18n.Locale()).MobileTodo() }
+
+// MobileTodo says "TODO"
+// in the language of msgs.
+func (msgs Messages) MobileTodo() string {
+	return Catalog.Format(msgs.locale, "mobileTodo", nil)
+}
+
+// MobileInsertLink says "Link"
+// in the language the app shows.
+func MobileInsertLink() string { return In(i18n.Locale()).MobileInsertLink() }
+
+// MobileInsertLink says "Link"
+// in the language of msgs.
+func (msgs Messages) MobileInsertLink() string {
+	return Catalog.Format(msgs.locale, "mobileInsertLink", nil)
+}
+
+// MobileInsertTag says "Tag"
+// in the language the app shows.
+func MobileInsertTag() string { return In(i18n.Locale()).MobileInsertTag() }
+
+// MobileInsertTag says "Tag"
+// in the language of msgs.
+func (msgs Messages) MobileInsertTag() string {
+	return Catalog.Format(msgs.locale, "mobileInsertTag", nil)
+}
+
+// MobileStorageHeading says "Storage & About"
+// in the language the app shows.
+func MobileStorageHeading() string { return In(i18n.Locale()).MobileStorageHeading() }
+
+// MobileStorageHeading says "Storage & About"
+// in the language of msgs.
+func (msgs Messages) MobileStorageHeading() string {
+	return Catalog.Format(msgs.locale, "mobileStorageHeading", nil)
+}
+
+// MobileStorageLocal says "Local database"
+// in the language the app shows.
+func MobileStorageLocal() string { return In(i18n.Locale()).MobileStorageLocal() }
+
+// MobileStorageLocal says "Local database"
+// in the language of msgs.
+func (msgs Messages) MobileStorageLocal() string {
+	return Catalog.Format(msgs.locale, "mobileStorageLocal", nil)
+}
+
+// MobileStorageLocalDesc says "Stored privately in the iOS app container with SQLite WAL + FTS5"
+// in the language the app shows.
+func MobileStorageLocalDesc() string { return In(i18n.Locale()).MobileStorageLocalDesc() }
+
+// MobileStorageLocalDesc says "Stored privately in the iOS app container with SQLite WAL + FTS5"
+// in the language of msgs.
+func (msgs Messages) MobileStorageLocalDesc() string {
+	return Catalog.Format(msgs.locale, "mobileStorageLocalDesc", nil)
+}
+
+// SyncHeading says "Cloud Sync"
+// in the language the app shows.
+func SyncHeading() string { return In(i18n.Locale()).SyncHeading() }
+
+// SyncHeading says "Cloud Sync"
+// in the language of msgs.
+func (msgs Messages) SyncHeading() string {
+	return Catalog.Format(msgs.locale, "syncHeading", nil)
+}
+
+// SyncDesc says "Sync notes across Mac and iOS via immutable OpLog files without risking SQLite corruption"
+// in the language the app shows.
+func SyncDesc() string { return In(i18n.Locale()).SyncDesc() }
+
+// SyncDesc says "Sync notes across Mac and iOS via immutable OpLog files without risking SQLite corruption"
+// in the language of msgs.
+func (msgs Messages) SyncDesc() string {
+	return Catalog.Format(msgs.locale, "syncDesc", nil)
+}
+
+// SyncProvider says "Sync backend"
+// in the language the app shows.
+func SyncProvider() string { return In(i18n.Locale()).SyncProvider() }
+
+// SyncProvider says "Sync backend"
+// in the language of msgs.
+func (msgs Messages) SyncProvider() string {
+	return Catalog.Format(msgs.locale, "syncProvider", nil)
+}
+
+// SyncProviderOff says "Disabled"
+// in the language the app shows.
+func SyncProviderOff() string { return In(i18n.Locale()).SyncProviderOff() }
+
+// SyncProviderOff says "Disabled"
+// in the language of msgs.
+func (msgs Messages) SyncProviderOff() string {
+	return Catalog.Format(msgs.locale, "syncProviderOff", nil)
+}
+
+// SyncProviderWebDAV says "WebDAV (NAS / Jianguoyun / Nextcloud)"
+// in the language the app shows.
+func SyncProviderWebDAV() string { return In(i18n.Locale()).SyncProviderWebDAV() }
+
+// SyncProviderWebDAV says "WebDAV (NAS / Jianguoyun / Nextcloud)"
+// in the language of msgs.
+func (msgs Messages) SyncProviderWebDAV() string {
+	return Catalog.Format(msgs.locale, "syncProviderWebDAV", nil)
+}
+
+// SyncProviderS3 says "S3 / Cloudflare R2"
+// in the language the app shows.
+func SyncProviderS3() string { return In(i18n.Locale()).SyncProviderS3() }
+
+// SyncProviderS3 says "S3 / Cloudflare R2"
+// in the language of msgs.
+func (msgs Messages) SyncProviderS3() string {
+	return Catalog.Format(msgs.locale, "syncProviderS3", nil)
+}
+
+// SyncProviderFolder says "Local Sync Folder"
+// in the language the app shows.
+func SyncProviderFolder() string { return In(i18n.Locale()).SyncProviderFolder() }
+
+// SyncProviderFolder says "Local Sync Folder"
+// in the language of msgs.
+func (msgs Messages) SyncProviderFolder() string {
+	return Catalog.Format(msgs.locale, "syncProviderFolder", nil)
+}
+
+// SyncEndpointWebDAV says "WebDAV URL"
+// in the language the app shows.
+func SyncEndpointWebDAV() string { return In(i18n.Locale()).SyncEndpointWebDAV() }
+
+// SyncEndpointWebDAV says "WebDAV URL"
+// in the language of msgs.
+func (msgs Messages) SyncEndpointWebDAV() string {
+	return Catalog.Format(msgs.locale, "syncEndpointWebDAV", nil)
+}
+
+// SyncEndpointS3 says "Endpoint URL"
+// in the language the app shows.
+func SyncEndpointS3() string { return In(i18n.Locale()).SyncEndpointS3() }
+
+// SyncEndpointS3 says "Endpoint URL"
+// in the language of msgs.
+func (msgs Messages) SyncEndpointS3() string {
+	return Catalog.Format(msgs.locale, "syncEndpointS3", nil)
+}
+
+// SyncEndpointFolder says "Folder path"
+// in the language the app shows.
+func SyncEndpointFolder() string { return In(i18n.Locale()).SyncEndpointFolder() }
+
+// SyncEndpointFolder says "Folder path"
+// in the language of msgs.
+func (msgs Messages) SyncEndpointFolder() string {
+	return Catalog.Format(msgs.locale, "syncEndpointFolder", nil)
+}
+
+// SyncRegion says "Region"
+// in the language the app shows.
+func SyncRegion() string { return In(i18n.Locale()).SyncRegion() }
+
+// SyncRegion says "Region"
+// in the language of msgs.
+func (msgs Messages) SyncRegion() string {
+	return Catalog.Format(msgs.locale, "syncRegion", nil)
+}
+
+// SyncBucket says "Bucket"
+// in the language the app shows.
+func SyncBucket() string { return In(i18n.Locale()).SyncBucket() }
+
+// SyncBucket says "Bucket"
+// in the language of msgs.
+func (msgs Messages) SyncBucket() string {
+	return Catalog.Format(msgs.locale, "syncBucket", nil)
+}
+
+// SyncPrefix says "Remote folder prefix (optional)"
+// in the language the app shows.
+func SyncPrefix() string { return In(i18n.Locale()).SyncPrefix() }
+
+// SyncPrefix says "Remote folder prefix (optional)"
+// in the language of msgs.
+func (msgs Messages) SyncPrefix() string {
+	return Catalog.Format(msgs.locale, "syncPrefix", nil)
+}
+
+// SyncUsername says "Username"
+// in the language the app shows.
+func SyncUsername() string { return In(i18n.Locale()).SyncUsername() }
+
+// SyncUsername says "Username"
+// in the language of msgs.
+func (msgs Messages) SyncUsername() string {
+	return Catalog.Format(msgs.locale, "syncUsername", nil)
+}
+
+// SyncAccessKey says "Access Key ID"
+// in the language the app shows.
+func SyncAccessKey() string { return In(i18n.Locale()).SyncAccessKey() }
+
+// SyncAccessKey says "Access Key ID"
+// in the language of msgs.
+func (msgs Messages) SyncAccessKey() string {
+	return Catalog.Format(msgs.locale, "syncAccessKey", nil)
+}
+
+// SyncPassword says "Password"
+// in the language the app shows.
+func SyncPassword() string { return In(i18n.Locale()).SyncPassword() }
+
+// SyncPassword says "Password"
+// in the language of msgs.
+func (msgs Messages) SyncPassword() string {
+	return Catalog.Format(msgs.locale, "syncPassword", nil)
+}
+
+// SyncSecretKey says "Secret Access Key"
+// in the language the app shows.
+func SyncSecretKey() string { return In(i18n.Locale()).SyncSecretKey() }
+
+// SyncSecretKey says "Secret Access Key"
+// in the language of msgs.
+func (msgs Messages) SyncSecretKey() string {
+	return Catalog.Format(msgs.locale, "syncSecretKey", nil)
+}
+
+// SyncPassphrase says "End-to-end encryption passphrase (optional)"
+// in the language the app shows.
+func SyncPassphrase() string { return In(i18n.Locale()).SyncPassphrase() }
+
+// SyncPassphrase says "End-to-end encryption passphrase (optional)"
+// in the language of msgs.
+func (msgs Messages) SyncPassphrase() string {
+	return Catalog.Format(msgs.locale, "syncPassphrase", nil)
+}
+
+// SyncPassphrasePlaceholder says "Leave blank to disable AES-256-GCM encryption"
+// in the language the app shows.
+func SyncPassphrasePlaceholder() string { return In(i18n.Locale()).SyncPassphrasePlaceholder() }
+
+// SyncPassphrasePlaceholder says "Leave blank to disable AES-256-GCM encryption"
+// in the language of msgs.
+func (msgs Messages) SyncPassphrasePlaceholder() string {
+	return Catalog.Format(msgs.locale, "syncPassphrasePlaceholder", nil)
+}
+
+// SyncPassphraseHint says "Stored in system Keychain. Use the same passphrase on all devices."
+// in the language the app shows.
+func SyncPassphraseHint() string { return In(i18n.Locale()).SyncPassphraseHint() }
+
+// SyncPassphraseHint says "Stored in system Keychain. Use the same passphrase on all devices."
+// in the language of msgs.
+func (msgs Messages) SyncPassphraseHint() string {
+	return Catalog.Format(msgs.locale, "syncPassphraseHint", nil)
+}
+
+// SyncTest says "Test"
+// in the language the app shows.
+func SyncTest() string { return In(i18n.Locale()).SyncTest() }
+
+// SyncTest says "Test"
+// in the language of msgs.
+func (msgs Messages) SyncTest() string {
+	return Catalog.Format(msgs.locale, "syncTest", nil)
+}
+
+// SyncTesting says "Testing…"
+// in the language the app shows.
+func SyncTesting() string { return In(i18n.Locale()).SyncTesting() }
+
+// SyncTesting says "Testing…"
+// in the language of msgs.
+func (msgs Messages) SyncTesting() string {
+	return Catalog.Format(msgs.locale, "syncTesting", nil)
+}
+
+// SyncSave says "Save"
+// in the language the app shows.
+func SyncSave() string { return In(i18n.Locale()).SyncSave() }
+
+// SyncSave says "Save"
+// in the language of msgs.
+func (msgs Messages) SyncSave() string {
+	return Catalog.Format(msgs.locale, "syncSave", nil)
+}
+
+// SyncNow says "Sync now"
+// in the language the app shows.
+func SyncNow() string { return In(i18n.Locale()).SyncNow() }
+
+// SyncNow says "Sync now"
+// in the language of msgs.
+func (msgs Messages) SyncNow() string {
+	return Catalog.Format(msgs.locale, "syncNow", nil)
+}
+
+// SyncSyncing says "Syncing…"
+// in the language the app shows.
+func SyncSyncing() string { return In(i18n.Locale()).SyncSyncing() }
+
+// SyncSyncing says "Syncing…"
+// in the language of msgs.
+func (msgs Messages) SyncSyncing() string {
+	return Catalog.Format(msgs.locale, "syncSyncing", nil)
+}
+
+// SyncStatusOff says "Off"
+// in the language the app shows.
+func SyncStatusOff() string { return In(i18n.Locale()).SyncStatusOff() }
+
+// SyncStatusOff says "Off"
+// in the language of msgs.
+func (msgs Messages) SyncStatusOff() string {
+	return Catalog.Format(msgs.locale, "syncStatusOff", nil)
+}
+
+// SyncStatusSynced says "Synced"
+// in the language the app shows.
+func SyncStatusSynced() string { return In(i18n.Locale()).SyncStatusSynced() }
+
+// SyncStatusSynced says "Synced"
+// in the language of msgs.
+func (msgs Messages) SyncStatusSynced() string {
+	return Catalog.Format(msgs.locale, "syncStatusSynced", nil)
+}
+
+// SyncStatusPending says "{count} pending"
+// in the language the app shows.
+func SyncStatusPending(count int) string { return In(i18n.Locale()).SyncStatusPending(count) }
+
+// SyncStatusPending says "{count} pending"
+// in the language of msgs.
+func (msgs Messages) SyncStatusPending(count int) string {
+	return Catalog.Format(msgs.locale, "syncStatusPending", map[string]any{"count": count})
+}
+
+// SyncStatusError says "Sync error"
+// in the language the app shows.
+func SyncStatusError() string { return In(i18n.Locale()).SyncStatusError() }
+
+// SyncStatusError says "Sync error"
+// in the language of msgs.
+func (msgs Messages) SyncStatusError() string {
+	return Catalog.Format(msgs.locale, "syncStatusError", nil)
+}
+
+// SyncLastSynced says "Last synced at {time}"
+// in the language the app shows.
+func SyncLastSynced(time_ string) string { return In(i18n.Locale()).SyncLastSynced(time_) }
+
+// SyncLastSynced says "Last synced at {time}"
+// in the language of msgs.
+func (msgs Messages) SyncLastSynced(time_ string) string {
+	return Catalog.Format(msgs.locale, "syncLastSynced", map[string]any{"time": time_})
+}
+
+// SyncNeverSynced says "Not synced yet"
+// in the language the app shows.
+func SyncNeverSynced() string { return In(i18n.Locale()).SyncNeverSynced() }
+
+// SyncNeverSynced says "Not synced yet"
+// in the language of msgs.
+func (msgs Messages) SyncNeverSynced() string {
+	return Catalog.Format(msgs.locale, "syncNeverSynced", nil)
+}
+
+// SyncPairingHeading says "Quick device pairing"
+// in the language the app shows.
+func SyncPairingHeading() string { return In(i18n.Locale()).SyncPairingHeading() }
+
+// SyncPairingHeading says "Quick device pairing"
+// in the language of msgs.
+func (msgs Messages) SyncPairingHeading() string {
+	return Catalog.Format(msgs.locale, "syncPairingHeading", nil)
+}
+
+// SyncPairingDesc says "Copy a pairing code from Mac and paste it on iPhone to fill all settings at once."
+// in the language the app shows.
+func SyncPairingDesc() string { return In(i18n.Locale()).SyncPairingDesc() }
+
+// SyncPairingDesc says "Copy a pairing code from Mac and paste it on iPhone to fill all settings at once."
+// in the language of msgs.
+func (msgs Messages) SyncPairingDesc() string {
+	return Catalog.Format(msgs.locale, "syncPairingDesc", nil)
+}
+
+// SyncCopyPairing says "Copy pairing code"
+// in the language the app shows.
+func SyncCopyPairing() string { return In(i18n.Locale()).SyncCopyPairing() }
+
+// SyncCopyPairing says "Copy pairing code"
+// in the language of msgs.
+func (msgs Messages) SyncCopyPairing() string {
+	return Catalog.Format(msgs.locale, "syncCopyPairing", nil)
+}
+
+// SyncImportPairing says "Import"
+// in the language the app shows.
+func SyncImportPairing() string { return In(i18n.Locale()).SyncImportPairing() }
+
+// SyncImportPairing says "Import"
+// in the language of msgs.
+func (msgs Messages) SyncImportPairing() string {
+	return Catalog.Format(msgs.locale, "syncImportPairing", nil)
+}
+
+// SyncPairingPlaceholder says "Paste mora-sync://v1/…"
+// in the language the app shows.
+func SyncPairingPlaceholder() string { return In(i18n.Locale()).SyncPairingPlaceholder() }
+
+// SyncPairingPlaceholder says "Paste mora-sync://v1/…"
+// in the language of msgs.
+func (msgs Messages) SyncPairingPlaceholder() string {
+	return Catalog.Format(msgs.locale, "syncPairingPlaceholder", nil)
+}
+
+// SyncTestOK says "Connection verified"
+// in the language the app shows.
+func SyncTestOK() string { return In(i18n.Locale()).SyncTestOK() }
+
+// SyncTestOK says "Connection verified"
+// in the language of msgs.
+func (msgs Messages) SyncTestOK() string {
+	return Catalog.Format(msgs.locale, "syncTestOK", nil)
+}
+
+// SyncSaved says "Sync settings saved"
+// in the language the app shows.
+func SyncSaved() string { return In(i18n.Locale()).SyncSaved() }
+
+// SyncSaved says "Sync settings saved"
+// in the language of msgs.
+func (msgs Messages) SyncSaved() string {
+	return Catalog.Format(msgs.locale, "syncSaved", nil)
+}
+
+// SyncPairingCopied says "Pairing code copied to clipboard"
+// in the language the app shows.
+func SyncPairingCopied() string { return In(i18n.Locale()).SyncPairingCopied() }
+
+// SyncPairingCopied says "Pairing code copied to clipboard"
+// in the language of msgs.
+func (msgs Messages) SyncPairingCopied() string {
+	return Catalog.Format(msgs.locale, "syncPairingCopied", nil)
+}
+
+// SyncPairingImported says "Pairing code imported and saved"
+// in the language the app shows.
+func SyncPairingImported() string { return In(i18n.Locale()).SyncPairingImported() }
+
+// SyncPairingImported says "Pairing code imported and saved"
+// in the language of msgs.
+func (msgs Messages) SyncPairingImported() string {
+	return Catalog.Format(msgs.locale, "syncPairingImported", nil)
+}

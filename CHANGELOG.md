@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- Added multi-device **Cloud Sync** powered by immutable per-device OpLog batches and periodic snapshots (`manifest.json` + gzipped JSONL + snapshots), supporting **WebDAV** (NAS / Jianguoyun / Nextcloud), **S3 / Cloudflare R2** (pure-Go AWS SigV4), and **Local Sync Folder**
+- Added optional **AES-256-GCM + Argon2id** end-to-end encryption, OS Keychain credential storage, automatic background/foreground sync, field-level HLC merge with non-destructive `[Sync Conflict]` preservation, soft-delete tombstones with Undo resurrection, and one-tap cross-device pairing codes (`mora-sync://v1/...`)
+- Added native **iOS** support: `mattn/go-sqlite3` (`sqlite_fts5`) on iOS while keeping zero-CGO `modernc.org/sqlite` on desktop, iOS sandbox data directory, native 4-tab `UITabBar` navigation (Journals, Pages, Tasks with badge, Settings), `Window.Push` detail & full-screen search screens, mobile outline editing accessory toolbar, and a dedicated full-bleed 1024×1024 iOS app icon alongside the macOS HIG `.icns`
+- Streamlined Settings UI across desktop and mobile by removing redundant secondary descriptions and replacing text badges/buttons with crisp icons (favorite star toggle, sidebar Favorites/Recent icon headers, All Pages star indicator, and Backlinks bulk collapse/expand icon)
+
 ## 0.1.4
 
 - Unified inline external link pills so site icons/favicons sit inside the same continuous rounded background as the link title while still wrapping naturally across lines

@@ -2,7 +2,7 @@
   "name": "Mora",
   "slug": "mora",
   "identifier": "com.youngle316.mora",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "main": "./cmd/mora",
   "out": "build",
   "icon": "resources/icon.png",
@@ -15,7 +15,16 @@
     "github": "youngle316/mora"
   },
   "macos": {
+    "icon": "resources/icon-macos.icns",
     "minimumSystemVersion": "13.0",
     "signingIdentity": "Apple Development: youngle316@gmail.com (K542289BP9)"
+  },
+  "ios": {
+    "minimumSystemVersion": "17.0",
+    "orientations": ["portrait", "landscape"],
+    "launchScreen": {
+      "background": "#f8f8f8",
+      "image": "resources/icon-macos.png"
+    }
   }
 }

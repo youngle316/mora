@@ -2,6 +2,7 @@ package app
 
 import (
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/yanglele/mora/internal/store"
@@ -738,4 +739,82 @@ func (d *OutlineDoc) NextVisible(id string) string {
 		}
 	}
 	return ""
+}
+
+// InsertAtCaret inserts text at the current selection/caret position of block id,
+// records an undo snapshot, persists the update, and keeps focus on the block.
+func (d *OutlineDoc) InsertAtCaret(id, text string) bool {
+	n, ok := d.ByID[id]
+	if !ok {
+		return false
+	}
+	runes := []rune(n.Content)
+	start := d.LastSelStart
+	end := d.LastSelEnd
+	if start < 0 || start > len(runes) {
+		start = len(runes)
+	}
+	if end < start || end > len(runes) {
+		end = start
+	}
+
+	d.RecordStructuralUndo(id, end, id, n.Content)
+	ins := []rune(text)
+	next := string(runes[:start]) + text + string(runes[end:])
+	caret := start + len(ins)
+	_ = d.SaveContent(id, next)
+	d.LastFocusedText = next
+	d.RequestFocus(id, caret)
+	return true
+}
+
+// ToggleBlockTodoPrefix cycles a block's prefix between normal text -> "TODO " -> "DONE " -> normal text.
+func (d *OutlineDoc) ToggleBlockTodoPrefix(id string) bool {
+	n, ok := d.ByID[id]
+	if !ok {
+		return false
+	}
+	old := n.Content
+	trimmed := strings.TrimLeft(old, " \t")
+	lead := old[:len(old)-len(trimmed)]
+
+	var next string
+	var delta int
+	switch {
+	case strings.HasPrefix(trimmed, "TODO "):
+		next = lead + "DONE " + strings.TrimPrefix(trimmed, "TODO ")
+		delta = 0
+	case strings.HasPrefix(trimmed, "DONE "):
+		next = lead + strings.TrimPrefix(trimmed, "DONE ")
+		delta = -5
+	default:
+		next = lead + "TODO " + trimmed
+		delta = 5
+	}
+
+	d.RecordStructuralUndo(id, d.LastSelEnd, id, old)
+	_ = d.SaveContent(id, next)
+	d.LastFocusedText = next
+	caret := d.LastSelEnd + delta
+	rlen := len([]rune(next))
+	if caret < 0 {
+		caret = 0
+	}
+	if caret > rlen {
+		caret = rlen
+	}
+	d.RequestFocus(id, caret)
+	return true
+}
+
+// DismissFocus flushes the active editing block and leaves editing mode.
+func (d *OutlineDoc) DismissFocus() {
+	if d.FocusedID == "" {
+		return
+	}
+	if n := d.ByID[d.FocusedID]; n != nil {
+		_ = d.SaveContent(n.ID, n.Content)
+	}
+	d.FocusedID = ""
+	d.PendingFocusID = ""
 }

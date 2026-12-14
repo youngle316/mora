@@ -9,6 +9,7 @@ import (
 
 	"github.com/yanglele/mora/internal/parser"
 	"github.com/yanglele/mora/internal/store"
+	syncengine "github.com/yanglele/mora/internal/sync"
 )
 
 // RouteKind identifies the top-level view rendered inside Mora's main content card.
@@ -135,6 +136,34 @@ type State struct {
 	OnRevealDataDir func(dbPath string)
 	OnOpenURL       func(rawURL string)
 	OnFetchURLMeta  func(rawURL string)
+	OnOpenPage      func(title string)
+	OnStateChanged  func()
+	OnLocalWrite    func()
+
+	// Cloud sync settings form & live status
+	SyncProvider      string
+	SyncEndpoint      string
+	SyncRegion        string
+	SyncBucket        string
+	SyncUsername      string
+	SyncSecret        string
+	SyncPrefix        string
+	SyncPassphrase    string
+	SyncPairInput     string
+	SyncEnabled       bool
+	SyncInProgress    bool
+	SyncPendingOps    int
+	SyncLastSyncedAt  time.Time
+	SyncLastError     string
+	SyncTesting       bool
+	SyncNotice        string
+	SyncNoticeIsError bool
+
+	OnSyncSave          func(cfg syncengine.Config)
+	OnSyncTest          func(cfg syncengine.Config)
+	OnSyncNow           func()
+	OnSyncCopyPairing   func(cfg syncengine.Config)
+	OnSyncImportPairing func(uri string)
 
 	// Built-in software updater state
 	AppVersion           string
@@ -176,6 +205,8 @@ func New(st *store.Store) *State {
 		Appearance:        AppearanceSystem,
 		Language:          "",
 		FontSize:          14,
+		SyncProvider:      syncengine.ProviderOff,
+		SyncRegion:        "auto",
 	}
 	if st != nil {
 		s.loadPrefs(st)
@@ -332,6 +363,7 @@ func (s *State) SetFontSize(pt int) {
 	if s.Store != nil {
 		_ = s.Store.SetPref("font_size", strconv.Itoa(pt))
 	}
+	s.notifyStateChanged()
 }
 
 // BumpFontSize adjusts FontSize by delta (for ⌘+ / ⌘- shortcuts).
@@ -353,6 +385,7 @@ func (s *State) SetBodyFont(family string) {
 	if s.Store != nil {
 		_ = s.Store.SetPref("body_font", family)
 	}
+	s.notifyStateChanged()
 }
 
 // SetCodeFont updates and persists the monospace code font family ("" for system monospace).
@@ -364,6 +397,7 @@ func (s *State) SetCodeFont(family string) {
 	if s.Store != nil {
 		_ = s.Store.SetPref("code_font", family)
 	}
+	s.notifyStateChanged()
 }
 
 // EffectiveCodeFont returns the resolved monospace font family name.
@@ -404,6 +438,7 @@ func (s *State) SetAppearance(a Appearance) {
 		}
 		_ = s.Store.SetPref("appearance", val)
 	}
+	s.notifyStateChanged()
 }
 
 // SetShowBrackets updates and persists whether [[ ]] brackets are shown on rendered links.
@@ -419,6 +454,106 @@ func (s *State) SetShowBrackets(on bool) {
 		}
 		_ = s.Store.SetPref("show_brackets", val)
 	}
+	s.notifyStateChanged()
+}
+
+func (s *State) notifyStateChanged() {
+	if s.OnStateChanged != nil {
+		s.OnStateChanged()
+	}
+}
+
+func (s *State) notifyLocalWrite() {
+	if s.Store != nil {
+		if n, err := s.Store.CountOutboxOps(); err == nil {
+			s.SyncPendingOps = n
+		}
+	}
+	if s.OnLocalWrite != nil {
+		s.OnLocalWrite()
+	}
+}
+
+// LoadSyncConfig populates the Settings form fields from cfg.
+func (s *State) LoadSyncConfig(cfg syncengine.Config) {
+	cfg = cfg.Normalized()
+	s.SyncProvider = cfg.Provider
+	s.SyncEndpoint = cfg.Endpoint
+	s.SyncRegion = cfg.Region
+	s.SyncBucket = cfg.Bucket
+	s.SyncUsername = cfg.Username
+	s.SyncSecret = cfg.Secret
+	s.SyncPrefix = cfg.Prefix
+	s.SyncPassphrase = cfg.Passphrase
+	s.SyncEnabled = cfg.Enabled()
+}
+
+// CurrentSyncConfig builds a syncengine.Config from the live Settings form fields.
+func (s *State) CurrentSyncConfig() syncengine.Config {
+	return syncengine.Config{
+		Provider:   s.SyncProvider,
+		Endpoint:   s.SyncEndpoint,
+		Region:     s.SyncRegion,
+		Bucket:     s.SyncBucket,
+		Username:   s.SyncUsername,
+		Secret:     s.SyncSecret,
+		Prefix:     s.SyncPrefix,
+		Passphrase: s.SyncPassphrase,
+	}.Normalized()
+}
+
+// ApplySyncStatus updates the live UI sync indicators from Manager's status snapshot.
+func (s *State) ApplySyncStatus(st syncengine.StatusSnapshot) {
+	s.SyncEnabled = st.Enabled
+	s.SyncInProgress = st.Syncing
+	s.SyncPendingOps = st.PendingOps
+	s.SyncLastSyncedAt = st.LastSyncedAt
+	s.SyncLastError = st.LastError
+	s.notifyStateChanged()
+}
+
+// ReloadAfterSync refreshes pages and cached outline documents from SQLite after remote changes arrive.
+func (s *State) ReloadAfterSync() {
+	if s.Store == nil {
+		return
+	}
+	for pageID, doc := range s.Outlines {
+		if doc == nil {
+			continue
+		}
+		// Avoid yanking the cursor out from under a block currently being typed in.
+		if doc.FocusedID != "" {
+			continue
+		}
+		fresh, err := LoadOutline(s.Store, pageID)
+		if err != nil {
+			continue
+		}
+		fresh.ZoomBlockID = doc.ZoomBlockID
+		fresh.OnLinksChanged = doc.OnLinksChanged
+		fresh.OnActive = doc.OnActive
+		s.Outlines[pageID] = fresh
+	}
+	s.ReloadPages()
+}
+
+// ActiveEditingDoc returns the currently focused OutlineDoc and BlockNode, if any.
+func (s *State) ActiveEditingDoc() (*OutlineDoc, *BlockNode) {
+	if s.ActiveOutlinePageID != "" {
+		if doc := s.Outlines[s.ActiveOutlinePageID]; doc != nil && doc.FocusedID != "" {
+			if n := doc.ByID[doc.FocusedID]; n != nil {
+				return doc, n
+			}
+		}
+	}
+	for _, doc := range s.Outlines {
+		if doc != nil && doc.FocusedID != "" {
+			if n := doc.ByID[doc.FocusedID]; n != nil {
+				return doc, n
+			}
+		}
+	}
+	return nil, nil
 }
 
 // ReloadPages refreshes pages, backlink counts, attribute usage, and task badge from SQLite.
@@ -438,6 +573,13 @@ func (s *State) ReloadPages() {
 	if n, err := s.Store.CountDueOrOverdueOpenTasks(s.TodayJournalTitle()); err == nil {
 		s.TodayTaskBadge = n
 	}
+	if n, err := s.Store.CountOutboxOps(); err == nil {
+		s.SyncPendingOps = n
+		if n > 0 && s.OnLocalWrite != nil {
+			s.OnLocalWrite()
+		}
+	}
+	s.notifyStateChanged()
 }
 
 // Current returns the currently active route.
@@ -464,6 +606,14 @@ func (s *State) Navigate(r Route) {
 
 // OpenPage navigates to an existing named page.
 func (s *State) OpenPage(title string) {
+	if s.OnOpenPage != nil {
+		if p, ok := s.PageByTitle(title); ok && s.Store != nil {
+			_ = s.Store.TouchPageViewed(p.ID)
+			s.ReloadPages()
+		}
+		s.OnOpenPage(title)
+		return
+	}
 	s.Navigate(Route{Kind: RoutePage, PageTitle: title})
 }
 

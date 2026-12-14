@@ -3,6 +3,7 @@ package moraui
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -132,8 +133,12 @@ func renderBlockNode(c *ui.Context, s *app.State, doc *app.OutlineDoc, node *app
 			if node.Collapsed {
 				bulletLabel = m.OutlinerExpandBlock()
 			}
+			bulletW, bulletH := float32(20), float32(22)
+			if runtime.GOOS == "ios" {
+				bulletW, bulletH = 24, 26
+			}
 			bullet := ui.ButtonBase(c.Key("bul-"+node.ID)).Label(bulletLabel).Row().
-				Size(20, 22).Shrink(0).Center().Radius(10).Cursor(ui.CursorPointer)
+				Size(bulletW, bulletH).Shrink(0).Center().Radius(bulletW / 2).Cursor(ui.CursorPointer)
 			hovered := bullet.Hovered()
 			bullet.Children(func() {
 				dotColor := tk.TextDescription
@@ -208,7 +213,7 @@ func renderWikiAutocomplete(c *ui.Context, s *app.State, doc *app.OutlineDoc, no
 	}
 
 	ui.Column(c.Key("ac-"+node.ID)).Margin(4, 0, 6, 26).Padding(6).Gap(2).
-		Width(340).MaxWidthPercent(90).Radius(tk.BorderRadius).
+		Width(340).MaxWidthPercent(94).Radius(tk.BorderRadius).
 		Background(tk.BgElevated).Border(1, tk.Border).Children(func() {
 		ui.Row(c).Padding(2, 8, 4, 8).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 			ui.Text(c, m.OutlinerLinkToPage()).FontSize(11).FontWeight(600).TextColor(tk.TextDescription)

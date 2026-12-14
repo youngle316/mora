@@ -21,13 +21,13 @@ type Backlink struct {
 	UpdatedAt    int64
 }
 
-func syncBlockLinksTx(tx *sql.Tx, blockID, sourcePageID, content string, now int64) error {
+func (s *Store) syncBlockLinksTx(tx *sql.Tx, blockID, sourcePageID, content string, now int64) error {
 	if _, err := tx.Exec(`DELETE FROM links WHERE source_block_id = ?`, blockID); err != nil {
 		return fmt.Errorf("clear block links: %w", err)
 	}
 	targets := parser.ExtractPageLinks(content)
 	for _, title := range targets {
-		targetID, err := ensurePageTx(tx, title, now)
+		targetID, err := s.ensurePageTx(tx, title, now)
 		if err != nil {
 			return err
 		}
@@ -41,21 +41,37 @@ func syncBlockLinksTx(tx *sql.Tx, blockID, sourcePageID, content string, now int
 	return nil
 }
 
-func ensurePageTx(tx *sql.Tx, title string, now int64) (string, error) {
+func (s *Store) ensurePageTx(tx *sql.Tx, title string, now int64) (string, error) {
 	var id string
-	err := tx.QueryRow(`SELECT id FROM pages WHERE title = ?`, title).Scan(&id)
+	var deletedAt int64
+	err := tx.QueryRow(`SELECT id, deleted_at FROM pages WHERE title = ?`, title).Scan(&id, &deletedAt)
 	if err == nil {
+		if deletedAt != 0 {
+			hlc := s.NextHLC()
+			_, _ = tx.Exec(`UPDATE pages SET deleted_at = 0, updated_at = ?, sync_hlc = ? WHERE id = ?`, now, hlc, id)
+		}
 		return id, nil
 	}
 	if err != sql.ErrNoRows {
 		return "", fmt.Errorf("lookup target page %q: %w", title, err)
 	}
 	id = newID("page")
+	hlc := s.NextHLC()
 	if _, err := tx.Exec(`
-		INSERT INTO pages (id, title, is_journal, is_favorite, last_viewed, created_at, updated_at)
-		VALUES (?, ?, 0, 0, ?, ?, ?)
-	`, id, title, now, now, now); err != nil {
+		INSERT INTO pages (id, title, is_journal, is_favorite, last_viewed, created_at, updated_at, deleted_at, sync_hlc)
+		VALUES (?, ?, 0, 0, ?, ?, ?, 0, ?)
+	`, id, title, now, now, now, hlc); err != nil {
 		return "", fmt.Errorf("create linked page %q: %w", title, err)
+	}
+	if err := s.enqueueOutboxTx(tx, hlc, "pages", id, "upsert", "", map[string]any{
+		"title":       title,
+		"is_journal":  false,
+		"is_favorite": false,
+		"created_at":  now,
+		"updated_at":  now,
+		"deleted_at":  int64(0),
+	}, now); err != nil {
+		return "", err
 	}
 	return id, nil
 }
@@ -76,6 +92,8 @@ func (s *Store) ListBacklinks(targetPageID string) ([]Backlink, error) {
 		LEFT JOIN blocks b ON b.id = l.source_block_id
 		WHERE l.target_page_id = ?
 		  AND l.source_page_id != ?
+		  AND sp.deleted_at = 0
+		  AND (b.id IS NULL OR b.deleted_at = 0)
 		ORDER BY sp.is_journal DESC, sp.journal_day DESC, COALESCE(b.updated_at, sp.updated_at) DESC
 	`, targetPageID, targetPageID)
 	if err != nil {
@@ -124,14 +142,42 @@ func (s *Store) CountBacklinksByPage() (map[string]int, error) {
 	return counts, rows.Err()
 }
 
-// SetPageFavorite updates the favorite flag for pageID.
+// SetPageFavorite updates the favorite flag for pageID and enqueues a sync op.
 func (s *Store) SetPageFavorite(pageID string, favorite bool) error {
+	now := time.Now().UnixMilli()
+	hlc := s.NextHLC()
 	v := 0
 	if favorite {
 		v = 1
 	}
-	_, err := s.db.Exec(`UPDATE pages SET is_favorite = ?, updated_at = ? WHERE id = ?`, v, time.Now().UnixMilli(), pageID)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var title, jDay string
+	var isJ int
+	var createdAt int64
+	if err := tx.QueryRow(`SELECT title, is_journal, COALESCE(journal_day, ''), created_at FROM pages WHERE id = ?`, pageID).
+		Scan(&title, &isJ, &jDay, &createdAt); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE pages SET is_favorite = ?, updated_at = ?, sync_hlc = ? WHERE id = ?`, v, now, hlc, pageID); err != nil {
+		return err
+	}
+	if err := s.enqueueOutboxTx(tx, hlc, "pages", pageID, "upsert", "", map[string]any{
+		"title":       title,
+		"is_journal":  isJ != 0,
+		"journal_day": jDay,
+		"is_favorite": favorite,
+		"created_at":  createdAt,
+		"updated_at":  now,
+		"deleted_at":  int64(0),
+	}, now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // TouchPageViewed records the latest view timestamp for RECENT ordering.
@@ -157,7 +203,7 @@ func (s *Store) backfillLinksIfEmpty() error {
 		return nil
 	}
 
-	rows, err := s.db.Query(`SELECT id, page_id, content FROM blocks`)
+	rows, err := s.db.Query(`SELECT id, page_id, content FROM blocks WHERE deleted_at = 0`)
 	if err != nil {
 		return err
 	}
@@ -173,6 +219,10 @@ func (s *Store) backfillLinksIfEmpty() error {
 	}
 	rows.Close()
 
+	prevSuppress := s.suppressOutbox
+	s.suppressOutbox = true
+	defer func() { s.suppressOutbox = prevSuppress }()
+
 	now := time.Now().UnixMilli()
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -180,7 +230,7 @@ func (s *Store) backfillLinksIfEmpty() error {
 	}
 	defer tx.Rollback()
 	for _, it := range items {
-		if err := syncBlockLinksTx(tx, it.id, it.pageID, it.content, now); err != nil {
+		if err := s.syncBlockLinksTx(tx, it.id, it.pageID, it.content, now); err != nil {
 			return err
 		}
 	}

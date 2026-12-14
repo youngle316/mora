@@ -39,6 +39,8 @@ func (s *Store) ListTasks(statusFilter string) ([]TaskItem, error) {
 		JOIN pages p ON p.id = b.page_id
 		LEFT JOIN blocks parent ON parent.id = b.parent_id
 		WHERE b.task_status IS NOT NULL
+		  AND b.deleted_at = 0
+		  AND p.deleted_at = 0
 	`
 	var args []any
 	if statusFilter != "" {
@@ -104,7 +106,8 @@ func (s *Store) CountDueOrOverdueOpenTasks(today string) (int, error) {
 	err := s.db.QueryRow(`
 		SELECT COUNT(*)
 		FROM blocks
-		WHERE task_status = 'todo'
+		WHERE deleted_at = 0
+		  AND task_status = 'todo'
 		  AND task_due IS NOT NULL
 		  AND task_due != ''
 		  AND task_due <= ?

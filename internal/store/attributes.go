@@ -20,12 +20,12 @@ type PageAttribute struct {
 	UpdatedAt int64
 }
 
-// ListPageAttributes returns all structured attributes on pageID ordered by sort_order.
+// ListPageAttributes returns all active structured attributes on pageID ordered by sort_order.
 func (s *Store) ListPageAttributes(pageID string) ([]PageAttribute, error) {
 	rows, err := s.db.Query(`
 		SELECT id, page_id, attr_key, attr_type, attr_value, sort_order, updated_at
 		FROM page_attributes
-		WHERE page_id = ?
+		WHERE page_id = ? AND deleted_at = 0
 		ORDER BY sort_order ASC, attr_key ASC
 	`, pageID)
 	if err != nil {
@@ -56,6 +56,7 @@ func (s *Store) UpsertPageAttribute(a PageAttribute) (PageAttribute, error) {
 		a.Type = "text"
 	}
 	now := time.Now().UnixMilli()
+	hlc := s.NextHLC()
 	a.UpdatedAt = now
 
 	tx, err := s.db.Begin()
@@ -67,12 +68,12 @@ func (s *Store) UpsertPageAttribute(a PageAttribute) (PageAttribute, error) {
 	if a.ID == "" {
 		a.ID = newID("attr")
 		var maxOrder int
-		_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), -1) FROM page_attributes WHERE page_id = ?`, a.PageID).Scan(&maxOrder)
+		_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), -1) FROM page_attributes WHERE page_id = ? AND deleted_at = 0`, a.PageID).Scan(&maxOrder)
 		a.SortOrder = maxOrder + 1
 		if _, err := tx.Exec(`
-			INSERT INTO page_attributes (id, page_id, attr_key, attr_type, attr_value, sort_order, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
-		`, a.ID, a.PageID, a.Key, a.Type, a.Value, a.SortOrder, now); err != nil {
+			INSERT INTO page_attributes (id, page_id, attr_key, attr_type, attr_value, sort_order, updated_at, deleted_at, sync_hlc)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+		`, a.ID, a.PageID, a.Key, a.Type, a.Value, a.SortOrder, now, hlc); err != nil {
 			return PageAttribute{}, fmt.Errorf("insert attribute: %w", err)
 		}
 	} else {
@@ -83,17 +84,28 @@ func (s *Store) UpsertPageAttribute(a PageAttribute) (PageAttribute, error) {
 			_, _ = tx.Exec(`DELETE FROM links WHERE source_page_id = ? AND source_block_id IS NULL AND via_attribute = ?`, a.PageID, oldKey)
 		}
 		if _, err := tx.Exec(`
-			UPDATE page_attributes SET attr_key = ?, attr_type = ?, attr_value = ?, updated_at = ?
+			UPDATE page_attributes SET attr_key = ?, attr_type = ?, attr_value = ?, updated_at = ?, deleted_at = 0, sync_hlc = ?
 			WHERE id = ?
-		`, a.Key, a.Type, a.Value, now, a.ID); err != nil {
+		`, a.Key, a.Type, a.Value, now, hlc, a.ID); err != nil {
 			return PageAttribute{}, fmt.Errorf("update attribute: %w", err)
 		}
 	}
 
-	if err := syncAttributeLinksTx(tx, a.PageID, a.Key, a.Type, a.Value, now); err != nil {
+	if err := s.syncAttributeLinksTx(tx, a.PageID, a.Key, a.Type, a.Value, now); err != nil {
 		return PageAttribute{}, err
 	}
 	if _, err := tx.Exec(`UPDATE pages SET updated_at = ? WHERE id = ?`, now, a.PageID); err != nil {
+		return PageAttribute{}, err
+	}
+	if err := s.enqueueOutboxTx(tx, hlc, "page_attributes", a.ID, "upsert", "", map[string]any{
+		"page_id":    a.PageID,
+		"attr_key":   a.Key,
+		"attr_type":  a.Type,
+		"attr_value": a.Value,
+		"sort_order": a.SortOrder,
+		"updated_at": now,
+		"deleted_at": int64(0),
+	}, now); err != nil {
 		return PageAttribute{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -102,8 +114,11 @@ func (s *Store) UpsertPageAttribute(a PageAttribute) (PageAttribute, error) {
 	return a, nil
 }
 
-// DeletePageAttribute removes an attribute row and any links emitted via that attribute key.
+// DeletePageAttribute soft-deletes an attribute row and cleans up any links emitted via that key.
 func (s *Store) DeletePageAttribute(attrID string) error {
+	now := time.Now().UnixMilli()
+	hlc := s.NextHLC()
+
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -111,24 +126,31 @@ func (s *Store) DeletePageAttribute(attrID string) error {
 	defer tx.Rollback()
 
 	var pageID, key string
-	if err := tx.QueryRow(`SELECT page_id, attr_key FROM page_attributes WHERE id = ?`, attrID).Scan(&pageID, &key); err != nil {
+	if err := tx.QueryRow(`SELECT page_id, attr_key FROM page_attributes WHERE id = ? AND deleted_at = 0`, attrID).Scan(&pageID, &key); err != nil {
 		if err == sql.ErrNoRows {
 			return nil
 		}
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM page_attributes WHERE id = ?`, attrID); err != nil {
+	if _, err := tx.Exec(`UPDATE page_attributes SET deleted_at = ?, updated_at = ?, sync_hlc = ? WHERE id = ?`, now, now, hlc, attrID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM links WHERE source_page_id = ? AND source_block_id IS NULL AND via_attribute = ?`, pageID, key); err != nil {
 		return err
 	}
+	if err := s.enqueueOutboxTx(tx, hlc, "page_attributes", attrID, "delete", "", map[string]any{
+		"page_id":    pageID,
+		"attr_key":   key,
+		"deleted_at": now,
+	}, now); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
-// AttributeKeyUsage returns how many times each attribute key is used across the entire database.
+// AttributeKeyUsage returns how many times each attribute key is used across active attributes.
 func (s *Store) AttributeKeyUsage() (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT attr_key, COUNT(*) FROM page_attributes GROUP BY attr_key`)
+	rows, err := s.db.Query(`SELECT attr_key, COUNT(*) FROM page_attributes WHERE deleted_at = 0 GROUP BY attr_key`)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +168,7 @@ func (s *Store) AttributeKeyUsage() (map[string]int, error) {
 	return usage, rows.Err()
 }
 
-func syncAttributeLinksTx(tx *sql.Tx, pageID, attrKey, attrType, attrValue string, now int64) error {
+func (s *Store) syncAttributeLinksTx(tx *sql.Tx, pageID, attrKey, attrType, attrValue string, now int64) error {
 	if _, err := tx.Exec(`
 		DELETE FROM links
 		WHERE source_page_id = ? AND source_block_id IS NULL AND via_attribute = ?
@@ -166,7 +188,7 @@ func syncAttributeLinksTx(tx *sql.Tx, pageID, attrKey, attrType, attrValue strin
 	}
 
 	for _, title := range targets {
-		targetID, err := ensurePageTx(tx, title, now)
+		targetID, err := s.ensurePageTx(tx, title, now)
 		if err != nil {
 			return err
 		}

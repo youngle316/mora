@@ -124,7 +124,8 @@ func applyCodeFont(el ui.Element, s *app.State) ui.Element {
 
 // renderTypographySettingsCard draws the PopAgent-inspired Typography settings card
 // with Font Size, Body Font, Code Font, and a live prose + code preview.
-func renderTypographySettingsCard(c *ui.Context, s *app.State, tk *theme.Tokens) {
+// When stacked is true (mobile), labels and controls stack vertically for narrow widths.
+func renderTypographySettingsCard(c *ui.Context, s *app.State, tk *theme.Tokens, stacked bool) {
 	m := tr(c, s)
 	fonts := systemFonts()
 
@@ -152,62 +153,58 @@ func renderTypographySettingsCard(c *ui.Context, s *app.State, tk *theme.Tokens)
 	ui.Column(c.Key("settings-typography")).Gap(10).AlignItems(ui.Stretch).Children(func() {
 		ui.Text(c, m.SettingsTypography()).FontSize(16).FontWeight(600).TextColor(tk.Text)
 
+		renderSettingRow := func(title string, control func()) {
+			if stacked {
+				ui.Column(c).Gap(8).AlignItems(ui.Stretch).Children(func() {
+					ui.Text(c, title).FontSize(14).FontWeight(500).TextColor(tk.Text)
+					control()
+				})
+				return
+			}
+			ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(16).Children(func() {
+				ui.Text(c, title).FontSize(14).FontWeight(500).TextColor(tk.Text).Grow(1).Basis(0).MinWidth(0)
+				ui.Column(c).Width(200).Shrink(0).AlignItems(ui.Stretch).Children(control)
+			})
+		}
+
 		ui.Column(c).Padding(16).Gap(14).Radius(tk.BorderRadiusLG).
 			Background(tk.BgContainerSecondary).Border(1, tk.BorderSecondary).AlignItems(ui.Stretch).Children(func() {
 			// Row 1: Font size
-			ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(16).Children(func() {
-				ui.Column(c).Gap(2).Grow(1).Basis(0).MinWidth(0).Children(func() {
-					ui.Text(c, m.SettingsFontSize()).FontSize(14).FontWeight(500).TextColor(tk.Text)
-					ui.Text(c, m.SettingsFontSizeDesc()).FontSize(12).TextColor(tk.TextDescription)
+			sizeStr := strconv.Itoa(s.FontSize)
+			renderSettingRow(m.SettingsFontSize(), func() {
+				field.Select(c.Key("sel-fontsize"), &sizeStr, field.SelectProps{
+					Options: sizeOpts,
 				})
-				sizeStr := strconv.Itoa(s.FontSize)
-				ui.Column(c).Width(200).Shrink(0).AlignItems(ui.Stretch).Children(func() {
-					field.Select(c.Key("sel-fontsize"), &sizeStr, field.SelectProps{
-						Options: sizeOpts,
-					})
-				})
-				if pt, err := strconv.Atoi(sizeStr); err == nil && pt != s.FontSize {
-					s.SetFontSize(pt)
-				}
 			})
+			if pt, err := strconv.Atoi(sizeStr); err == nil && pt != s.FontSize {
+				s.SetFontSize(pt)
+			}
 
 			ui.Box(c).Height(1).Shrink(0).Background(tk.BorderSecondary)
 
 			// Row 2: Body font
-			ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(16).Children(func() {
-				ui.Column(c).Gap(2).Grow(1).Basis(0).MinWidth(0).Children(func() {
-					ui.Text(c, m.SettingsBodyFont()).FontSize(14).FontWeight(500).TextColor(tk.Text)
-					ui.Text(c, m.SettingsBodyFontDesc()).FontSize(12).TextColor(tk.TextDescription)
+			bodyFont := s.BodyFont
+			renderSettingRow(m.SettingsBodyFont(), func() {
+				field.Select(c.Key("sel-bodyfont"), &bodyFont, field.SelectProps{
+					Options: bodyOpts,
 				})
-				bodyFont := s.BodyFont
-				ui.Column(c).Width(200).Shrink(0).AlignItems(ui.Stretch).Children(func() {
-					field.Select(c.Key("sel-bodyfont"), &bodyFont, field.SelectProps{
-						Options: bodyOpts,
-					})
-				})
-				if bodyFont != s.BodyFont {
-					s.SetBodyFont(bodyFont)
-				}
 			})
+			if bodyFont != s.BodyFont {
+				s.SetBodyFont(bodyFont)
+			}
 
 			ui.Box(c).Height(1).Shrink(0).Background(tk.BorderSecondary)
 
 			// Row 3: Code font
-			ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(16).Children(func() {
-				ui.Column(c).Gap(2).Grow(1).Basis(0).MinWidth(0).Children(func() {
-					ui.Text(c, m.SettingsCodeFont()).FontSize(14).FontWeight(500).TextColor(tk.Text)
-					ui.Text(c, m.SettingsCodeFontDesc()).FontSize(12).TextColor(tk.TextDescription)
+			codeFont := s.CodeFont
+			renderSettingRow(m.SettingsCodeFont(), func() {
+				field.Select(c.Key("sel-codefont"), &codeFont, field.SelectProps{
+					Options: codeOpts,
 				})
-				codeFont := s.CodeFont
-				ui.Column(c).Width(200).Shrink(0).AlignItems(ui.Stretch).Children(func() {
-					field.Select(c.Key("sel-codefont"), &codeFont, field.SelectProps{
-						Options: codeOpts,
-					})
-				})
-				if codeFont != s.CodeFont {
-					s.SetCodeFont(codeFont)
-				}
 			})
+			if codeFont != s.CodeFont {
+				s.SetCodeFont(codeFont)
+			}
 
 			ui.Box(c).Height(1).Shrink(0).Background(tk.BorderSecondary)
 

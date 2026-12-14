@@ -4,18 +4,27 @@ import (
 	"context"
 	"log"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
 	"github.com/yanglele/mora/internal/app"
 	"github.com/yanglele/mora/internal/netmeta"
 	"github.com/yanglele/mora/internal/store"
+	syncengine "github.com/yanglele/mora/internal/sync"
 	moraui "github.com/yanglele/mora/internal/ui"
 	"github.com/yanglele/mora/internal/updater"
 	"github.com/yanglele/mora/locales"
 	"github.com/yanglele/mora/resources"
 )
+
+type mygoSecretStore struct{}
+
+func (mygoSecretStore) Get(key string) ([]byte, error)   { return mygo.Secrets.Get(key) }
+func (mygoSecretStore) Set(key string, val []byte) error { return mygo.Secrets.Set(key, val) }
+func (mygoSecretStore) Delete(key string) error          { return mygo.Secrets.Delete(key) }
 
 func main() {
 	defDir, _ := store.DefaultDataDir()
@@ -37,12 +46,17 @@ func main() {
 		}
 	}()
 
+	isIOS := runtime.GOOS == "ios"
+
 	fetcher := netmeta.New()
 	state := app.New(st)
 	state.DefaultDataDir = defDir
+	if isIOS {
+		state.SidebarOpen = false
+	}
 	appVer := mygo.App.Version()
 	if appVer == "" {
-		appVer = "0.1.4"
+		appVer = "0.2.0"
 	}
 	state.AppVersion = appVer
 	updSvc := updater.New(appVer)
@@ -50,18 +64,20 @@ func main() {
 		updMu      sync.Mutex
 		pendingUpd *mygo.Update
 	)
-	state.OnRevealDataDir = func(path string) {
-		if path != "" && path != ":memory:" {
-			mygo.Shell.ShowItemInFolder(path)
-		}
-	}
 	state.OnOpenURL = func(rawURL string) {
 		if rawURL != "" {
 			_ = mygo.Shell.OpenExternal(rawURL)
 		}
 	}
-	state.OnRestartApp = func() {
-		mygo.App.Relaunch()
+	if !isIOS {
+		state.OnRevealDataDir = func(path string) {
+			if path != "" && path != ":memory:" {
+				mygo.Shell.ShowItemInFolder(path)
+			}
+		}
+		state.OnRestartApp = func() {
+			mygo.App.Relaunch()
+		}
 	}
 
 	installMenu := func(win *mygo.Window) {
@@ -155,9 +171,141 @@ func main() {
 		if state.Language != "" {
 			mygo.App.SetLocale(state.Language)
 		}
+
+		// Initialize cloud sync manager (loads non-sensitive config from SQLite + secrets from OS Keychain).
+		syncMgr := syncengine.NewManager(st, mygoSecretStore{})
+		state.LoadSyncConfig(syncMgr.Config())
+		state.ApplySyncStatus(syncMgr.Status())
+
+		wireSync := func(runOnUI func(func())) {
+			syncMgr.OnStatus = func(snap syncengine.StatusSnapshot) {
+				runOnUI(func() {
+					state.ApplySyncStatus(snap)
+				})
+			}
+			syncMgr.OnRemoteApplied = func(_ syncengine.SyncReport) {
+				runOnUI(func() {
+					state.ReloadAfterSync()
+				})
+			}
+			state.OnLocalWrite = func() {
+				syncMgr.NotifyLocalWrite()
+			}
+			state.OnSyncSave = func(cfg syncengine.Config) {
+				go func() {
+					err := syncMgr.SaveAndConfigure(cfg)
+					runOnUI(func() {
+						m := locales.In(state.Language)
+						if err != nil {
+							state.SyncNotice = err.Error()
+							state.SyncNoticeIsError = true
+							return
+						}
+						state.LoadSyncConfig(syncMgr.Config())
+						state.SyncNotice = m.SyncSaved()
+						state.SyncNoticeIsError = false
+					})
+				}()
+			}
+			state.OnSyncTest = func(cfg syncengine.Config) {
+				state.SyncTesting = true
+				state.SyncNotice = ""
+				state.SyncNoticeIsError = false
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					defer cancel()
+					err := syncengine.TestConnection(ctx, cfg)
+					runOnUI(func() {
+						m := locales.In(state.Language)
+						state.SyncTesting = false
+						if err != nil {
+							state.SyncNotice = err.Error()
+							state.SyncNoticeIsError = true
+						} else {
+							state.SyncNotice = m.SyncTestOK()
+							state.SyncNoticeIsError = false
+						}
+					})
+				}()
+			}
+			state.OnSyncNow = func() {
+				state.SyncNotice = ""
+				state.SyncNoticeIsError = false
+				go func() {
+					_, _ = syncMgr.SyncNow(context.Background())
+				}()
+			}
+			state.OnSyncCopyPairing = func(cfg syncengine.Config) {
+				uri, err := syncengine.EncodePairingURI(cfg)
+				m := locales.In(state.Language)
+				if err != nil {
+					state.SyncNotice = err.Error()
+					state.SyncNoticeIsError = true
+					return
+				}
+				if err := mygo.Clipboard.Write(transfer.TextData(uri)); err != nil {
+					state.SyncNotice = err.Error()
+					state.SyncNoticeIsError = true
+					return
+				}
+				state.SyncNotice = m.SyncPairingCopied()
+				state.SyncNoticeIsError = false
+			}
+			state.OnSyncImportPairing = func(uri string) {
+				cfg, err := syncengine.DecodePairingURI(uri)
+				if err != nil {
+					state.SyncNotice = err.Error()
+					state.SyncNoticeIsError = true
+					return
+				}
+				go func() {
+					saveErr := syncMgr.SaveAndConfigure(cfg)
+					runOnUI(func() {
+						m := locales.In(state.Language)
+						if saveErr != nil {
+							state.SyncNotice = saveErr.Error()
+							state.SyncNoticeIsError = true
+							return
+						}
+						state.LoadSyncConfig(syncMgr.Config())
+						state.SyncPairInput = ""
+						state.SyncNotice = m.SyncPairingImported()
+						state.SyncNoticeIsError = false
+					})
+				}()
+			}
+			mygo.App.OnActivate(func(_ bool) {
+				syncMgr.TriggerSoon()
+			})
+			syncMgr.Start()
+		}
+
+		if isIOS {
+			ms, err := moraui.MountMobile(state)
+			if err != nil {
+				log.Fatalf("mount mobile tabs: %v", err)
+			}
+			wireSync(ms.UpdateAll)
+			state.OnFetchURLMeta = func(rawURL string) {
+				fetcher.FetchAsync(rawURL, func(meta store.URLMeta) {
+					storeMu.RLock()
+					cur := st
+					storeMu.RUnlock()
+					if cur != nil {
+						_ = cur.UpsertURLMeta(meta)
+					}
+					ms.UpdateAll(func() {
+						state.SetURLMeta(meta)
+					})
+				})
+			}
+			return
+		}
+
 		_ = mygo.App.Dock.SetIcon(resources.IconPNG)
 		win := mygo.NewWindow(moraui.WindowOptions(state))
 		installMenu(win)
+		wireSync(win.Update)
 		state.OnLocaleChange = func(tag string) {
 			mygo.App.SetLocale(tag)
 			installMenu(win)
@@ -190,8 +338,11 @@ func main() {
 			storeMu.Lock()
 			st = nextStore
 			storeMu.Unlock()
+			syncMgr.SetStore(nextStore)
 			win.Update(func() {
 				state.SwitchStore(nextStore)
+				state.LoadSyncConfig(syncMgr.Config())
+				state.ApplySyncStatus(syncMgr.Status())
 				state.PendingToast = filepath.Clean(targetDir)
 				state.PendingToastErr = false
 			})

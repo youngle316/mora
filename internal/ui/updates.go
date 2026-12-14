@@ -55,8 +55,6 @@ func renderUpdatesSettingsCard(c *ui.Context, s *app.State, tk *theme.Tokens) {
 							errText += " · " + s.UpdateErrorMsg
 						}
 						ui.Text(c, errText).FontSize(12).TextColor(tk.Error)
-					default:
-						ui.Text(c, m.SettingsCurrentVersion()).FontSize(12).TextColor(tk.TextDescription)
 					}
 				})
 

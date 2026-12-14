@@ -2,6 +2,7 @@ package moraui
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,8 @@ const (
 
 var caretSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 3.5v17a1 1 0 0 0 1.5.86l14-8.5a1 1 0 0 0 0-1.72l-14-8.5A1 1 0 0 0 7 3.5z" fill="currentColor"/></svg>`))
 
+var starFilledSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" fill="currentColor"/></svg>`))
+
 var appIconBitmap = sync.OnceValue(func() *ui.Bitmap {
 	bm, err := ui.DecodeBitmapScaled(resources.IconPNG, 96)
 	if err != nil {
@@ -47,8 +50,15 @@ func tr(c *ui.Context, s *app.State) locales.Messages {
 	return locales.In(c.Locale())
 }
 
-// WindowOptions returns Mora's standard macOS/desktop native window options.
+// WindowOptions returns Mora's standard platform window options.
 func WindowOptions(state *app.State) mygo.WindowOptions {
+	if runtime.GOOS == "ios" {
+		return mygo.WindowOptions{
+			Title:           "Mora",
+			BackgroundColor: "light-dark(#f8f8f8, #000000)",
+			Content:         ui.View(func(c *ui.Context) { Root(c, state) }),
+		}
+	}
 	return mygo.WindowOptions{
 		Title:                "Mora",
 		Width:                1280,
@@ -325,14 +335,14 @@ func navRow(c *ui.Context, tk *theme.Tokens, label string, icon *ui.SVG, badge s
 func sidebarPageGroup(c *ui.Context, s *app.State, tk *theme.Tokens, key, title string, icon *ui.SVG, pages []store.Page) {
 	folded := s.Folded[key]
 	ui.Column(c).Gap(2).Children(func() {
-		head := ui.ButtonBase(c).Label(title).Row().Gap(6).AlignItems(ui.Center).Justify(ui.Start).
+		head := ui.ButtonBase(c).Label(title).Row().Gap(4).AlignItems(ui.Center).Justify(ui.Start).
 			Padding(4, 8).Radius(tk.BorderRadiusSM).Cursor(ui.CursorPointer).
-			FontSize(11).FontWeight(600).TextColor(tk.TextDescription)
+			TextColor(tk.TextDescription)
 		if head.Hovered() {
 			head.Background(tk.FillTertiary)
 		}
 		head.Children(func() {
-			ui.Text(c, title)
+			ui.Icon(c, icon).FontSize(13)
 			turn := float32(90)
 			if folded {
 				turn = 0
@@ -350,7 +360,11 @@ func sidebarPageGroup(c *ui.Context, s *app.State, tk *theme.Tokens, key, title 
 		cur := s.Current()
 		for _, p := range pages {
 			active := cur.Kind == app.RoutePage && cur.PageTitle == p.Title
-			if navRow(c.Key(key+"-"+p.ID), tk, p.Title, icon, "", active) {
+			rowIcon := lucide.FileText()
+			if p.IsJournal {
+				rowIcon = lucide.Calendar()
+			}
+			if navRow(c.Key(key+"-"+p.ID), tk, p.Title, rowIcon, "", active) {
 				s.OpenPage(p.Title)
 			}
 		}
@@ -454,10 +468,20 @@ func contentHeaderRight(c *ui.Context, s *app.State, cur app.Route, tk *theme.To
 		case app.RoutePage:
 			if p, ok := s.PageByTitle(cur.PageTitle); ok {
 				label := m.PageFavorite()
+				starIcon := lucide.Star()
 				if p.IsFavorite {
 					label = m.PageFavorited()
+					starIcon = starFilledSVG
 				}
-				if action.Button(c, label, action.ButtonProps{Size: theme.Small}).Clicked() {
+				favBtn := action.ActionIcon(c.Key("page-fav-"+p.ID), starIcon, action.ActionIconProps{
+					Size:   theme.Small,
+					Title:  label,
+					Active: p.IsFavorite,
+				})
+				if p.IsFavorite {
+					favBtn.TextColor(tk.Warning)
+				}
+				if favBtn.Clicked() {
 					s.ToggleFavorite(p.ID)
 				}
 			}
@@ -497,7 +521,7 @@ func allPagesView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 					if p.IsJournal {
 						display.Tag(c, m.BadgeJournal(), display.TagProps{Variant: display.TagFilled})
 					} else if p.IsFavorite {
-						display.Tag(c, m.BadgeFavorite(), display.TagProps{Color: display.TagGold, Variant: display.TagFilled})
+						ui.Icon(c, starFilledSVG).FontSize(13).TextColor(tk.Warning)
 					}
 				})
 			})
@@ -522,7 +546,10 @@ func settingsView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 		}
 
 		// Typography section (PopAgent-style card with live preview)
-		renderTypographySettingsCard(c, s, tk)
+		renderTypographySettingsCard(c, s, tk, false)
+
+		// Cloud Sync section (WebDAV / S3-R2 / Local Folder + optional E2EE)
+		renderSyncSettingsCard(c, s, tk, false)
 
 		// General section (Language, Appearance, Brackets, Storage)
 		ui.Column(c).Gap(10).AlignItems(ui.Stretch).Children(func() {
@@ -531,10 +558,7 @@ func settingsView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 				Background(tk.BgContainerSecondary).Border(1, tk.BorderSecondary).AlignItems(ui.Stretch).Children(func() {
 				// Language (System / 简体中文 / English)
 				ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					ui.Column(c).Gap(2).Children(func() {
-						ui.Text(c, m.SettingsLanguage()).FontSize(14).FontWeight(500).TextColor(tk.Text)
-						ui.Text(c, m.SettingsLanguageDesc()).FontSize(12).TextColor(tk.TextDescription)
-					})
+					ui.Text(c, m.SettingsLanguage()).FontSize(14).FontWeight(500).TextColor(tk.Text)
 					langIdx := 0
 					switch s.Language {
 					case "zh-Hans":
@@ -554,10 +578,7 @@ func settingsView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 
 				// Appearance (System / Light / Dark)
 				ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					ui.Column(c).Gap(2).Children(func() {
-						ui.Text(c, m.SettingsAppearance()).FontSize(14).FontWeight(500).TextColor(tk.Text)
-						ui.Text(c, m.SettingsAppearanceDesc()).FontSize(12).TextColor(tk.TextDescription)
-					})
+					ui.Text(c, m.SettingsAppearance()).FontSize(14).FontWeight(500).TextColor(tk.Text)
 					mode := int(s.Appearance)
 					action.Segmented(c, &mode, []string{m.SettingsThemeSystem(), m.SettingsThemeLight(), m.SettingsThemeDark()}, action.SegmentedProps{})
 					s.SetAppearance(app.Appearance(mode))
@@ -567,10 +588,7 @@ func settingsView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 
 				// Show [[ ]] brackets
 				ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					ui.Column(c).Gap(2).Children(func() {
-						ui.Text(c, m.SettingsShowBrackets()).FontSize(14).FontWeight(500).TextColor(tk.Text)
-						ui.Text(c, m.SettingsShowBracketsDesc()).FontSize(12).TextColor(tk.TextDescription)
-					})
+					ui.Text(c, m.SettingsShowBrackets()).FontSize(14).FontWeight(500).TextColor(tk.Text)
 					show := s.ShowBrackets
 					choice.Switch(c, &show, choice.SwitchProps{}).Label(m.SettingsShowBrackets())
 					s.SetShowBrackets(show)
@@ -584,10 +602,7 @@ func settingsView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 				ui.Box(c).Height(1).Shrink(0).Background(tk.BorderSecondary)
 				ui.Column(c).Gap(10).AlignItems(ui.Stretch).Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
-						ui.Column(c).Gap(2).Grow(1).Basis(0).MinWidth(0).Children(func() {
-							ui.Text(c, m.SettingsDbPath()).FontSize(14).FontWeight(500).TextColor(tk.Text)
-							ui.Text(c, m.SettingsDbPathDesc()).FontSize(12).TextColor(tk.TextDescription)
-						})
+						ui.Text(c, m.SettingsDbPath()).FontSize(14).FontWeight(500).TextColor(tk.Text).Grow(1).Basis(0).MinWidth(0)
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 							if s.IsCustomDataDir() {
 								if action.Button(c, m.SettingsResetFolder(), action.ButtonProps{}).Clicked() && s.OnResetDataDir != nil {

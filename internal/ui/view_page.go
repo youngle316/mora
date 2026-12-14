@@ -218,14 +218,14 @@ func renderAddAttributeForm(c *ui.Context, s *app.State, pageID string, tk *them
 			}
 		})
 
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Width(120).AlignItems(ui.Stretch).Children(func() {
 				field.Input(c, &s.NewAttrKey, field.InputProps{Placeholder: m.PageAttrKeyPlaceholder()})
 			})
 			ui.Column(c).Width(116).AlignItems(ui.Stretch).Children(func() {
 				field.Select(c, &s.NewAttrType, field.SelectProps{Options: typeOptions})
 			})
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
+			ui.Column(c).Grow(1).Basis(140).MinWidth(120).AlignItems(ui.Stretch).Children(func() {
 				placeholder := m.PageAttrValuePlaceholder()
 				if s.NewAttrType == "date" {
 					placeholder = "YYYY-MM-DD"
@@ -270,7 +270,7 @@ func renderBacklinksSection(c *ui.Context, s *app.State, pageID string, tk *them
 	totalAll := s.BacklinkCounts[pageID]
 
 	ui.Column(c.Key("backlinks-"+pageID)).Gap(12).AlignItems(ui.Stretch).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Children(func() {
+		ui.Row(c).Wrap().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, lucide.Link()).FontSize(14).TextColor(tk.TextDescription)
 				label := m.PageLinkedReferences(totalAll)
@@ -288,10 +288,15 @@ func renderBacklinksSection(c *ui.Context, s *app.State, pageID string, tk *them
 					})
 				})
 				toggleLabel := m.PageCollapseAll()
+				toggleIcon := lucide.ChevronsDownUp()
 				if s.BacklinkAllCollapsed {
 					toggleLabel = m.PageExpandAll()
+					toggleIcon = lucide.ChevronsUpDown()
 				}
-				if action.Button(c, toggleLabel, action.ButtonProps{Size: theme.Small}).Clicked() {
+				if action.ActionIcon(c.Key("bl-toggle-all"), toggleIcon, action.ActionIconProps{
+					Size:  theme.Small,
+					Title: toggleLabel,
+				}).Clicked() {
 					s.BacklinkAllCollapsed = !s.BacklinkAllCollapsed
 					for _, g := range groups {
 						s.BacklinkCollapsed[g.SourcePageID] = s.BacklinkAllCollapsed

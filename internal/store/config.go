@@ -13,13 +13,13 @@ type LocalConfig struct {
 	DataDir string `json:"data_dir,omitempty"`
 }
 
-// DefaultDataDir returns ~/.mora and ensures it exists.
+// DefaultDataDir returns the platform default data directory (~/.mora on desktop,
+// Library/Application Support/Mora on iOS) and ensures it exists.
 func DefaultDataDir() (string, error) {
-	home, err := os.UserHomeDir()
+	dir, err := defaultDataDirPath()
 	if err != nil {
-		return "", fmt.Errorf("resolve home dir: %w", err)
+		return "", err
 	}
-	dir := filepath.Join(home, ".mora")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("create default data dir: %w", err)
 	}

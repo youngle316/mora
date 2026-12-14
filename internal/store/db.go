@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	_ "modernc.org/sqlite"
 )
 
 // Page represents a journal day or regular wiki page in Mora.
@@ -25,19 +23,17 @@ type Page struct {
 
 // Store wraps the local pure-Go SQLite database.
 type Store struct {
-	db   *sql.DB
-	path string
+	db             *sql.DB
+	path           string
+	hlc            *HLCClock
+	suppressOutbox bool
 }
 
-// DefaultDBPath returns ~/.mora/mora.db and creates the parent directory if needed.
+// DefaultDBPath returns the default mora.db path and creates the parent directory if needed.
 func DefaultDBPath() (string, error) {
-	home, err := os.UserHomeDir()
+	dir, err := DefaultDataDir()
 	if err != nil {
-		return "", fmt.Errorf("resolve home dir: %w", err)
-	}
-	dir := filepath.Join(home, ".mora")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("create data dir: %w", err)
+		return "", err
 	}
 	return filepath.Join(dir, "mora.db"), nil
 }
@@ -50,7 +46,7 @@ func Open(path string) (*Store, error) {
 		}
 	}
 
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqliteDriverName, path)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
@@ -163,17 +159,51 @@ CREATE TABLE IF NOT EXISTS url_meta (
   status       TEXT NOT NULL DEFAULT 'ok',
   fetched_at   INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS sync_outbox (
+  seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+  hlc        TEXT NOT NULL,
+  device_id  TEXT NOT NULL,
+  table_name TEXT NOT NULL,
+  row_id     TEXT NOT NULL,
+  op_kind    TEXT NOT NULL,
+  base_hlc   TEXT NOT NULL DEFAULT '',
+  payload    TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sync_applied_files (
+  file_key   TEXT PRIMARY KEY,
+  applied_at INTEGER NOT NULL
+);
 `
 
 func (s *Store) migrate() error {
 	if _, err := s.db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)
 	}
-	// Idempotent column migration for existing databases created before favicon_data was added.
-	if _, err := s.db.Exec(`ALTER TABLE url_meta ADD COLUMN favicon_data BLOB`); err != nil {
-		if !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
-			return fmt.Errorf("migrate url_meta favicon_data: %w", err)
+	// Idempotent column migrations for existing databases.
+	alterStmts := []string{
+		`ALTER TABLE url_meta ADD COLUMN favicon_data BLOB`,
+		`ALTER TABLE pages ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE pages ADD COLUMN sync_hlc TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE blocks ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE blocks ADD COLUMN content_hlc TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE blocks ADD COLUMN pos_hlc TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE blocks ADD COLUMN collapsed_hlc TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE blocks ADD COLUMN deleted_hlc TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE page_attributes ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE page_attributes ADD COLUMN sync_hlc TEXT NOT NULL DEFAULT ''`,
+	}
+	for _, stmt := range alterStmts {
+		if _, err := s.db.Exec(stmt); err != nil {
+			if !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+				return fmt.Errorf("migrate %q: %w", stmt, err)
+			}
 		}
+	}
+	if err := s.initSyncClock(); err != nil {
+		return err
 	}
 	if err := s.ensureInitialPages(); err != nil {
 		return err
@@ -189,6 +219,11 @@ func (s *Store) ensureInitialPages() error {
 	if count > 0 {
 		return nil
 	}
+
+	// Starter seed pages should not pollute sync_outbox on a freshly installed device.
+	prevSuppress := s.suppressOutbox
+	s.suppressOutbox = true
+	defer func() { s.suppressOutbox = prevSuppress }()
 
 	now := time.Now()
 	ts := now.UnixMilli()
@@ -320,11 +355,12 @@ func (s *Store) ensureInitialPages() error {
 	return nil
 }
 
-// ListPages returns all pages ordered by updated_at desc.
+// ListPages returns all active (non-deleted) pages ordered by updated_at desc.
 func (s *Store) ListPages() ([]Page, error) {
 	rows, err := s.db.Query(`
 		SELECT id, title, is_journal, COALESCE(journal_day, ''), is_favorite, last_viewed, created_at, updated_at
 		FROM pages
+		WHERE deleted_at = 0
 		ORDER BY updated_at DESC, title ASC
 	`)
 	if err != nil {
@@ -349,13 +385,34 @@ func (s *Store) ListPages() ([]Page, error) {
 // CreatePage inserts a new non-journal page and returns it.
 func (s *Store) CreatePage(title string) (Page, error) {
 	now := time.Now().UnixMilli()
-	id := fmt.Sprintf("page-%d", now)
-	_, err := s.db.Exec(
-		`INSERT INTO pages (id, title, is_journal, is_favorite, last_viewed, created_at, updated_at)
-		 VALUES (?, ?, 0, 0, ?, ?, ?)`,
-		id, title, now, now, now,
+	id := newID("page")
+	hlc := s.NextHLC()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Page{}, err
+	}
+	defer tx.Rollback()
+
+	_, err = tx.Exec(
+		`INSERT INTO pages (id, title, is_journal, is_favorite, last_viewed, created_at, updated_at, deleted_at, sync_hlc)
+		 VALUES (?, ?, 0, 0, ?, ?, ?, 0, ?)`,
+		id, title, now, now, now, hlc,
 	)
 	if err != nil {
+		return Page{}, err
+	}
+	if err := s.enqueueOutboxTx(tx, hlc, "pages", id, "upsert", "", map[string]any{
+		"title":       title,
+		"is_journal":  false,
+		"is_favorite": false,
+		"created_at":  now,
+		"updated_at":  now,
+		"deleted_at":  int64(0),
+	}, now); err != nil {
+		return Page{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return Page{}, err
 	}
 	return Page{
