@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/yanglele/mora/internal/app"
+	"github.com/yanglele/mora/internal/clipper"
 	"github.com/yanglele/mora/internal/netmeta"
 	"github.com/yanglele/mora/internal/store"
 	syncengine "github.com/yanglele/mora/internal/sync"
@@ -37,7 +38,13 @@ func main() {
 		log.Fatalf("open sqlite db: %v", err)
 	}
 	var storeMu sync.RWMutex
+	var clipSrv *clipper.Server
 	defer func() {
+		if clipSrv != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = clipSrv.Close(ctx)
+			cancel()
+		}
 		storeMu.RLock()
 		cur := st
 		storeMu.RUnlock()
@@ -56,7 +63,7 @@ func main() {
 	}
 	appVer := mygo.App.Version()
 	if appVer == "" {
-		appVer = "0.2.1"
+		appVer = "0.2.2"
 	}
 	state.AppVersion = appVer
 	updSvc := updater.New(appVer)
@@ -323,6 +330,76 @@ func main() {
 					state.SetURLMeta(meta)
 				})
 			})
+		}
+
+		clipSrv = clipper.New(clipper.Options{
+			AppVersion: appVer,
+			GetStore: func() *store.Store {
+				storeMu.RLock()
+				defer storeMu.RUnlock()
+				return st
+			},
+			OnClipped: func(res clipper.ClipResult, openInMora bool) {
+				win.Update(func() {
+					if res.URLMeta != nil {
+						state.SetURLMeta(*res.URLMeta)
+					}
+					state.ReloadAfterSync()
+					if openInMora {
+						state.OpenPage(res.Title)
+						win.Show()
+					} else {
+						state.PendingToastTitle = "Clipped to Mora"
+						if state.Language == "zh-Hans" {
+							state.PendingToastTitle = "已剪藏到 Mora"
+						}
+						state.PendingToast = res.Title
+						state.PendingToastErr = false
+					}
+				})
+			},
+			OnOpenPage: func(title string) {
+				win.Update(func() {
+					state.OpenPage(title)
+					win.Show()
+				})
+			},
+			OnFetchURLMeta: func(rawURL string) {
+				fetcher.FetchAsync(rawURL, func(meta store.URLMeta) {
+					if meta.Status != "ok" {
+						return
+					}
+					storeMu.RLock()
+					cur := st
+					storeMu.RUnlock()
+					if cur != nil {
+						if prev, ok, _ := cur.GetURLMeta(rawURL); ok && prev.Status == "ok" {
+							if meta.Title == "" {
+								meta.Title = prev.Title
+							}
+							if meta.Description == "" {
+								meta.Description = prev.Description
+							}
+							if meta.SiteName == "" {
+								meta.SiteName = prev.SiteName
+							}
+							if meta.Author == "" {
+								meta.Author = prev.Author
+							}
+							if meta.ImageURL == "" {
+								meta.ImageURL = prev.ImageURL
+							}
+						}
+						_ = cur.UpsertURLMeta(meta)
+					}
+					win.Update(func() {
+						state.SetURLMeta(meta)
+					})
+				})
+			},
+		})
+		if err := clipSrv.Start(); err != nil {
+			log.Printf("clipper server listen failed: %v", err)
 		}
 
 		switchToDir := func(targetDir string) {

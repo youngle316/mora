@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mora Web Clipper</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <img class="brand-icon" src="icons/icon-32.png" alt="Mora" width="18" height="18" />
+        <span class="brand-title">Mora Clipper</span>
+      </div>
+      <button id="statusPill" class="status-pill" type="button" title="点击重新检测 Mora 连接">
+        <span class="status-dot"></span>
+        <span id="statusText">连接中…</span>
+      </button>
+    </header>
+
+    <div id="offlineBanner" class="banner banner-error hidden">
+      <div class="banner-body">
+        <strong>未连接到 Mora 桌面端</strong>
+        <span>请先打开 Mora（本地接口 127.0.0.1:27123）</span>
+      </div>
+      <button id="retryBtn" class="btn-mini" type="button">重试</button>
+    </div>
+
+    <div id="existingBanner" class="banner banner-info hidden">
+      <div class="banner-body">
+        <strong>已在 Mora 中</strong>
+        <span id="existingTitle"></span>
+      </div>
+      <button id="openExistingBtn" class="btn-mini" type="button">打开</button>
+    </div>
+
+    <main id="formArea" class="main">
+      <section class="field-group">
+        <label class="field-label" for="titleInput">页面标题</label>
+        <input id="titleInput" class="input input-title" type="text" placeholder="文章标题" autocomplete="off" />
+        <div class="url-row">
+          <span id="urlPreview" class="url-text" title=""></span>
+          <span id="cleanedBadge" class="badge-clean hidden"></span>
+        </div>
+      </section>
+
+      <section class="meta-bar">
+        <div class="meta-cell">
+          <label class="micro-label" for="typeSelect">Type</label>
+          <select id="typeSelect" class="select">
+            <option value="Article">Article</option>
+            <option value="Paper">Paper</option>
+            <option value="Docs">Docs</option>
+            <option value="Video">Video</option>
+            <option value="Repo">Repo</option>
+            <option value="Tweet">Tweet</option>
+            <option value="Podcast">Podcast</option>
+            <option value="Note">Note</option>
+          </select>
+        </div>
+        <div class="meta-cell">
+          <label class="micro-label" for="statusSelect">Status</label>
+          <select id="statusSelect" class="select">
+            <option value="To Read">To Read</option>
+            <option value="Reading">Reading</option>
+            <option value="Done">Done</option>
+          </select>
+        </div>
+        <div class="meta-cell meta-cell-fav">
+          <label class="micro-label">&nbsp;</label>
+          <button id="favBtn" class="icon-toggle" type="button" title="收藏页面" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+            </svg>
+          </button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="section-title">页面属性 (Page Attributes)</span>
+          <button id="addAttrBtn" class="btn-link" type="button">+ 添加属性</button>
+        </div>
+        <div id="attrsList" class="attrs-list"></div>
+      </section>
+
+      <section class="field-group related-wrap">
+        <label class="field-label" for="relatedInput">Related <span class="label-hint">双链页面，逗号分隔</span></label>
+        <input id="relatedInput" class="input" type="text" placeholder="例如：[[Language]], [[Reading]]" autocomplete="off" />
+        <div id="relatedSuggestions" class="suggestions hidden"></div>
+      </section>
+
+      <section id="selectionGroup" class="field-group hidden">
+        <div class="label-row">
+          <label class="field-label" for="selectionInput">选中高亮 (Highlights)</label>
+          <button id="clearSelectionBtn" class="btn-link" type="button">清除</button>
+        </div>
+        <textarea id="selectionInput" class="textarea textarea-quote" rows="2"></textarea>
+      </section>
+
+      <section class="field-group">
+        <div class="label-row">
+          <label class="field-label" for="noteInput">笔记 / 摘要</label>
+          <button id="toggleSummaryBtn" class="btn-link" type="button">编辑摘要</button>
+        </div>
+        <div id="summaryWrap" class="summary-wrap hidden">
+          <textarea id="summaryInput" class="textarea textarea-sm" rows="2" placeholder="文章摘要（自动抓取自网页描述）"></textarea>
+        </div>
+        <textarea id="noteInput" class="textarea" rows="2" placeholder="写点想法、待办或 #tag …"></textarea>
+      </section>
+
+      <section class="options-row">
+        <label class="checkbox">
+          <input id="linkJournalChk" type="checkbox" checked />
+          <span>今日日记反链</span>
+        </label>
+        <label class="checkbox">
+          <input id="includeContentChk" type="checkbox" />
+          <span id="includeContentLabel">抓取全文大纲</span>
+        </label>
+      </section>
+    </main>
+
+    <section id="successView" class="success-view hidden">
+      <div class="success-icon">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="20 6 9 17 4 12"></polyline>
+        </svg>
+      </div>
+      <h2 id="successHeading" class="success-heading">已保存到 Mora</h2>
+      <p id="successDetail" class="success-detail"></p>
+      <div class="success-actions">
+        <button id="openSavedBtn" class="btn btn-primary" type="button">在 Mora 中打开</button>
+        <button id="backToEditBtn" class="btn btn-secondary" type="button">继续编辑</button>
+      </div>
+    </section>
+
+    <footer id="footerBar" class="footer">
+      <button id="saveOpenBtn" class="btn btn-secondary" type="button">保存并打开</button>
+      <button id="saveBtn" class="btn btn-primary" type="button">
+        <span id="saveBtnText">保存到 Mora</span>
+        <kbd class="kbd">⌘↵</kbd>
+      </button>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

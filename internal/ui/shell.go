@@ -125,13 +125,18 @@ func Root(c *ui.Context, s *app.State) {
 		newPageModal(c, s, tk)
 		if s.PendingToast != "" {
 			m := tr(c, s)
-			title := m.ToastDataDirSwitched()
+			title := s.PendingToastTitle
 			tType := feedback.ToastSuccess
 			if s.PendingToastErr {
-				title = m.ToastDataDirFailed()
+				if title == "" {
+					title = m.ToastDataDirFailed()
+				}
 				tType = feedback.ToastError
+			} else if title == "" {
+				title = m.ToastDataDirSwitched()
 			}
 			feedback.ShowToast(c, feedback.ToastProps{Title: title, Description: s.PendingToast, Type: tType})
+			s.PendingToastTitle = ""
 			s.PendingToast = ""
 			s.PendingToastErr = false
 		}

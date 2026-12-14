@@ -148,6 +148,56 @@ func (s *Store) DeletePageAttribute(attrID string) error {
 	return tx.Commit()
 }
 
+// FindPageByAttributeURL finds the most recently updated active page that has a URL attribute
+// matching any of the candidate URLs (case-insensitive key "url").
+func (s *Store) FindPageByAttributeURL(candidates ...string) (Page, bool, error) {
+	seen := map[string]bool{}
+	var urls []string
+	for _, raw := range candidates {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		for _, v := range []string{u, strings.TrimRight(u, "/"), strings.TrimRight(u, "/") + "/"} {
+			if v != "" && !seen[v] {
+				seen[v] = true
+				urls = append(urls, v)
+			}
+		}
+	}
+	if len(urls) == 0 {
+		return Page{}, false, nil
+	}
+
+	placeholders := strings.TrimRight(strings.Repeat("?,", len(urls)), ",")
+	args := make([]any, len(urls))
+	for i, u := range urls {
+		args[i] = u
+	}
+
+	var p Page
+	var isJ, isFav int
+	err := s.db.QueryRow(`
+		SELECT p.id, p.title, p.is_journal, COALESCE(p.journal_day, ''), p.is_favorite, p.last_viewed, p.created_at, p.updated_at
+		FROM page_attributes a
+		JOIN pages p ON p.id = a.page_id
+		WHERE a.deleted_at = 0 AND p.deleted_at = 0
+		  AND LOWER(a.attr_key) = 'url'
+		  AND a.attr_value IN (`+placeholders+`)
+		ORDER BY p.updated_at DESC
+		LIMIT 1
+	`, args...).Scan(&p.ID, &p.Title, &isJ, &p.JournalDay, &isFav, &p.LastViewed, &p.CreatedAt, &p.UpdatedAt)
+	if err == sql.ErrNoRows {
+		return Page{}, false, nil
+	}
+	if err != nil {
+		return Page{}, false, err
+	}
+	p.IsJournal = isJ != 0
+	p.IsFavorite = isFav != 0
+	return p, true, nil
+}
+
 // AttributeKeyUsage returns how many times each attribute key is used across active attributes.
 func (s *Store) AttributeKeyUsage() (map[string]int, error) {
 	rows, err := s.db.Query(`SELECT attr_key, COUNT(*) FROM page_attributes WHERE deleted_at = 0 GROUP BY attr_key`)

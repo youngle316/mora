@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2
+
+- Built-in local Web Clipper HTTP server (`127.0.0.1:27123`, loopback-only with browser-extension origin guard) automatically started on Mora Desktop launch
+- Added **Mora Web Clipper** Manifest V3 Chrome extension (`extensions/chrome`) that extracts article metadata (`Type`, `Status`, `URL` with tracking-param cleanup, `Author`, `Source`, `Published`, `Date`, `Reading Time`, `Related`), highlights, personal notes, and optional full-article outliner blocks
+- Automatic duplicate URL detection (`FindPageByAttributeURL`) for lossless in-place attribute updates and note/highlight appending, optional today's journal `[[Page]]` backlink, instant UI refresh, and cloud sync trigger
+
 ## 0.2.1
 
 - Automatically migrate legacy pre-sync UUID journal pages into deterministic `page-journal-YYYY-MM-DD` IDs on database open, cleanly merging any duplicate `(conflict)` journal pages and pruning empty placeholder blocks without data loss

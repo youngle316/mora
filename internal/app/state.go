@@ -126,9 +126,10 @@ type State struct {
 	FontSize        int    // 12..20 pt, default 14
 	BodyFont        string // "" = system default
 	CodeFont        string // "" = system monospace
-	DefaultDataDir  string // ~/.mora (for detecting custom folder)
-	PendingToast    string
-	PendingToastErr bool
+	DefaultDataDir    string // ~/.mora (for detecting custom folder)
+	PendingToastTitle string
+	PendingToast      string
+	PendingToastErr   bool
 
 	OnLocaleChange  func(tag string)
 	OnChooseDataDir func()
