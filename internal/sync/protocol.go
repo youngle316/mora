@@ -40,11 +40,12 @@ type OpLine struct {
 
 // SnapshotEnvelope wraps a full database SyncSnapshot with protocol metadata.
 type SnapshotEnvelope struct {
-	Version   int                `json:"version"`
-	HLC       string             `json:"hlc"`
-	DeviceID  string             `json:"device_id"`
-	CreatedAt int64              `json:"created_at"`
-	Snapshot  store.SyncSnapshot `json:"snapshot"`
+	Version       int                `json:"version"`
+	HLC           string             `json:"hlc"`
+	DeviceID      string             `json:"device_id"`
+	CreatedAt     int64              `json:"created_at"`
+	CoveredOpKeys []string           `json:"covered_op_keys,omitempty"`
+	Snapshot      store.SyncSnapshot `json:"snapshot"`
 }
 
 func encodeOpsBatch(ops []store.OutboxOp) ([]byte, error) {

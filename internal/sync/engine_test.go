@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yanglele/mora/internal/store"
 )
@@ -593,6 +594,117 @@ func TestLegacyUUIDJournalAndSameTitleMergeNoConflictPage(t *testing.T) {
 		sBlks, _ := st.ListBlocksByPage(sharedID)
 		if len(sBlks) != 2 {
 			t.Fatalf("%s expected 2 merged blocks in Shared Ideas, got %d: %+v", name, len(sBlks), sBlks)
+		}
+	}
+}
+
+func TestSameDeviceStaleReplayProducesZeroConflicts(t *testing.T) {
+	ctx := context.Background()
+	remote := NewMemoryRemote()
+
+	mac := openTestDevice(t, "mac")
+	iphone := openTestDevice(t, "iphone")
+	macSync := New(mac, remote, Options{CompactThreshold: 100})
+	iosSync := New(iphone, remote, Options{CompactThreshold: 100})
+
+	page, _ := mac.CreatePage("No False Conflict")
+	blk, _ := mac.InsertBlock(store.Block{PageID: page.ID, SortKey: "V", Content: "Draft text https://bilibili.com/v1"})
+	// Bootstrap snapshot + initial push.
+	if _, err := macSync.SyncOnce(ctx); err != nil {
+		t.Fatalf("mac bootstrap: %v", err)
+	}
+
+	// Mac edits the same block twice in separate batches (moving the link from end to start).
+	_ = mac.UpdateBlockContent(blk.ID, "Edited text https://bilibili.com/v1")
+	if _, err := macSync.SyncOnce(ctx); err != nil {
+		t.Fatalf("mac push 1: %v", err)
+	}
+	_ = mac.UpdateBlockContent(blk.ID, "https://bilibili.com/v1 Edited text")
+	if _, err := macSync.SyncOnce(ctx); err != nil {
+		t.Fatalf("mac push 2: %v", err)
+	}
+
+	// Now suppose a fresh snapshot was exported after push 2 while older ops still exist on remote,
+	// or older ops from the same Mac device are replayed out of order on iPhone.
+	if err := macSync.compact(ctx, Manifest{}); err != nil {
+		t.Fatalf("mac compact: %v", err)
+	}
+
+	// Simulate an older same-device op arriving after iPhone already has the latest snapshot.
+	rep, err := iosSync.SyncOnce(ctx)
+	if err != nil {
+		t.Fatalf("ios sync: %v", err)
+	}
+	if rep.Conflicts != 0 {
+		t.Fatalf("expected 0 conflicts on fresh iPhone sync, got %d", rep.Conflicts)
+	}
+	staleOp := store.OutboxOp{
+		HLC:      "0000000000001-0001-" + mac.DeviceID(),
+		DeviceID: mac.DeviceID(),
+		Table:    "blocks",
+		RowID:    blk.ID,
+		Kind:     "upsert",
+		BaseHLC:  "0000000000000-0001-" + mac.DeviceID(),
+		Payload: map[string]any{
+			"page_id":    page.ID,
+			"content":    "Edited text https://bilibili.com/v1",
+			"updated_at": int64(1),
+		},
+	}
+	res, err := iphone.ApplyRemoteOps([]store.OutboxOp{staleOp}, "ops/stale-same-device.jsonl.gz")
+	if err != nil {
+		t.Fatalf("ApplyRemoteOps stale: %v", err)
+	}
+	if res.Conflicts != 0 {
+		t.Fatalf("expected 0 conflicts when replaying stale op from same device, got %d", res.Conflicts)
+	}
+	blks, _ := iphone.ListBlocksByPage(page.ID)
+	if len(blks) != 1 || blks[0].Content != "https://bilibili.com/v1 Edited text" {
+		t.Fatalf("expected single clean block with latest content, got %+v", blks)
+	}
+}
+
+func TestRapidOfflineEditBurstCoalescesToSingleConflictBlock(t *testing.T) {
+	ctx := context.Background()
+	remote := NewMemoryRemote()
+
+	mac := openTestDevice(t, "mac")
+	iphone := openTestDevice(t, "iphone")
+	macSync := New(mac, remote, Options{})
+	iosSync := New(iphone, remote, Options{})
+
+	page, _ := mac.CreatePage("Burst Conflict")
+	blk, _ := mac.InsertBlock(store.Block{PageID: page.ID, SortKey: "V", Content: "Base"})
+	_, _ = macSync.SyncOnce(ctx)
+	_, _ = iosSync.SyncOnce(ctx)
+
+	// Mac types 5 rapid keystrokes offline, while iPhone also edits the same block later offline.
+	_ = mac.UpdateBlockContent(blk.ID, "Mac 1")
+	_ = mac.UpdateBlockContent(blk.ID, "Mac 12")
+	_ = mac.UpdateBlockContent(blk.ID, "Mac 123")
+	_ = mac.UpdateBlockContent(blk.ID, "Mac 1234")
+	_ = mac.UpdateBlockContent(blk.ID, "Mac final")
+
+	time.Sleep(5 * time.Millisecond)
+	_ = iphone.UpdateBlockContent(blk.ID, "iPhone final")
+
+	_, _ = macSync.SyncOnce(ctx)
+	_, _ = iosSync.SyncOnce(ctx)
+	_, _ = macSync.SyncOnce(ctx)
+
+	for name, st := range map[string]*store.Store{"mac": mac, "iphone": iphone} {
+		blks, _ := st.ListBlocksByPage(page.ID)
+		if len(blks) != 2 {
+			t.Fatalf("%s expected exactly 2 blocks (winner + 1 conflict child), got %d: %+v", name, len(blks), blks)
+		}
+		var conflictText string
+		for _, b := range blks {
+			if strings.HasPrefix(b.Content, "[Sync Conflict] ") {
+				conflictText = b.Content
+			}
+		}
+		if conflictText != "[Sync Conflict] Mac final" {
+			t.Fatalf("%s expected single coalesced conflict child '[Sync Conflict] Mac final', got %q", name, conflictText)
 		}
 	}
 }

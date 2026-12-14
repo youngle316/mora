@@ -496,7 +496,12 @@ func (d *OutlineDoc) SetCollapsed(id string, collapsed bool) error {
 	}
 	n.Collapsed = collapsed
 	if d.Store != nil {
-		return d.Store.UpdateBlockCollapsed(id, collapsed)
+		if err := d.Store.UpdateBlockCollapsed(id, collapsed); err != nil {
+			return err
+		}
+		if d.OnLinksChanged != nil {
+			d.OnLinksChanged()
+		}
 	}
 	return nil
 }
@@ -582,6 +587,9 @@ func (d *OutlineDoc) SplitBlock(id, liveText string, caretRune int) (string, int
 	*targetList = s
 
 	d.RequestFocus(newNode.ID, 0)
+	if d.OnLinksChanged != nil {
+		d.OnLinksChanged()
+	}
 	return newNode.ID, 0, nil
 }
 
@@ -620,6 +628,9 @@ func (d *OutlineDoc) IndentBlock(id, liveText string) bool {
 	n.ParentID = prevSib.ID
 	n.SortKey = newKey
 	prevSib.Children = append(prevSib.Children, n)
+	if d.OnLinksChanged != nil {
+		d.OnLinksChanged()
+	}
 	return true
 }
 
@@ -666,6 +677,9 @@ func (d *OutlineDoc) OutdentBlock(id, liveText string) bool {
 	copy(gl[pIdx+2:], gl[pIdx+1:])
 	gl[pIdx+1] = n
 	*grandList = gl
+	if d.OnLinksChanged != nil {
+		d.OnLinksChanged()
+	}
 	return true
 }
 
@@ -716,6 +730,9 @@ func (d *OutlineDoc) BackspaceAtStart(id, liveText string) (string, int, bool) {
 	delete(d.ByID, id)
 
 	d.RequestFocus(prev.ID, joinCaret)
+	if d.OnLinksChanged != nil {
+		d.OnLinksChanged()
+	}
 	return prev.ID, joinCaret, true
 }
 

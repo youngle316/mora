@@ -217,6 +217,98 @@ func (s *Store) MarkSyncFileApplied(fileKey string) error {
 	return err
 }
 
+// ListAppliedSyncFiles returns all file keys recorded in sync_applied_files.
+func (s *Store) ListAppliedSyncFiles() ([]string, error) {
+	rows, err := s.db.Query(`SELECT file_key FROM sync_applied_files ORDER BY file_key ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+// SameHLCDevice reports whether two HLC timestamps originated from the same device ID.
+func SameHLCDevice(a, b string) bool {
+	_, _, devA, okA := ParseHLC(a)
+	_, _, devB, okB := ParseHLC(b)
+	return okA && okB && devA == devB
+}
+
+// CoalesceOutboxOps folds rapid back-to-back content-only block updates from the same device
+// into a single op preserving the earliest BaseHLC and final content/HLC.
+func CoalesceOutboxOps(ops []OutboxOp) []OutboxOp {
+	if len(ops) <= 1 {
+		return ops
+	}
+	isContentOnlyBlockUpsert := func(op OutboxOp) bool {
+		if op.Table != "blocks" || op.Kind != "upsert" || op.RowID == "" {
+			return false
+		}
+		if !hasField(op.Payload, "content") {
+			return false
+		}
+		if hasField(op.Payload, "parent_id") || hasField(op.Payload, "sort_key") ||
+			hasField(op.Payload, "collapsed") || hasField(op.Payload, "deleted_at") {
+			return false
+		}
+		return true
+	}
+
+	out := make([]OutboxOp, 0, len(ops))
+	lastIdx := map[string]int{} // deviceID + "\x00" + rowID -> index in out
+	for _, op := range ops {
+		key := op.DeviceID + "\x00" + op.RowID
+		if isContentOnlyBlockUpsert(op) {
+			if idx, ok := lastIdx[key]; ok {
+				prev := out[idx]
+				if prev.Table == "blocks" && prev.Kind == "upsert" && hasField(prev.Payload, "content") {
+					mergedPayload := make(map[string]any, len(prev.Payload)+2)
+					for k, v := range prev.Payload {
+						mergedPayload[k] = v
+					}
+					mergedPayload["content"] = op.Payload["content"]
+					if ua, ok := op.Payload["updated_at"]; ok {
+						mergedPayload["updated_at"] = ua
+					}
+					if pid, ok := op.Payload["page_id"]; ok && !hasField(mergedPayload, "page_id") {
+						mergedPayload["page_id"] = pid
+					}
+					prev.Payload = mergedPayload
+					if CompareHLC(op.HLC, prev.HLC) > 0 {
+						prev.HLC = op.HLC
+					}
+					if op.Seq > prev.Seq {
+						prev.Seq = op.Seq
+					}
+					if op.CreatedAt > prev.CreatedAt {
+						prev.CreatedAt = op.CreatedAt
+					}
+					out[idx] = prev
+					continue
+				}
+			}
+		}
+		out = append(out, op)
+		if op.Table == "blocks" && op.RowID != "" {
+			if op.Kind == "upsert" && hasField(op.Payload, "content") {
+				lastIdx[key] = len(out) - 1
+			} else {
+				delete(lastIdx, key)
+			}
+		}
+	}
+	return out
+}
+
 // ExportSyncSnapshot exports all pages, blocks, and attributes (including tombstones) for full snapshot sync.
 func (s *Store) ExportSyncSnapshot() (SyncSnapshot, error) {
 	var snap SyncSnapshot
@@ -431,7 +523,7 @@ func (s *Store) ApplyRemoteOps(ops []OutboxOp, fileKey string) (SyncApplyResult,
 
 	// Process pages first, then blocks, then attributes so foreign keys always resolve cleanly.
 	var pageOps, blockOps, attrOps []OutboxOp
-	for _, op := range ops {
+	for _, op := range CoalesceOutboxOps(ops) {
 		s.ObserveHLC(op.HLC)
 		switch op.Table {
 		case "pages":
@@ -962,9 +1054,13 @@ func (s *Store) mergeBlockOpTx(tx *sql.Tx, op OutboxOp, nowTime time.Time) (chan
 	if hasField(op.Payload, "content") {
 		remoteContent := strField(op.Payload, "content")
 		if remoteContent != cur.Content {
-			// Detect true concurrent edit: both sides modified content from different lineages
-			// (remote's BaseHLC does not match local's current ContentHLC, and local already has a ContentHLC).
-			isConcurrent := cur.ContentHLC != "" && op.BaseHLC != "" && op.BaseHLC != cur.ContentHLC && cur.DeletedAt == 0
+			// Detect true concurrent edit across different devices: both sides modified content from
+			// different lineages (remote's BaseHLC does not match local's current ContentHLC).
+			// Edits from the same device are strictly sequential and never a concurrent conflict.
+			isConcurrent := cur.ContentHLC != "" && op.BaseHLC != "" &&
+				op.BaseHLC != cur.ContentHLC &&
+				!SameHLCDevice(op.HLC, cur.ContentHLC) &&
+				cur.DeletedAt == 0
 			if CompareHLC(op.HLC, cur.ContentHLC) > 0 {
 				if isConcurrent {
 					if err := s.insertConflictChildTx(tx, cur, cur.Content, cur.ContentHLC, nowTime); err != nil {
@@ -1091,7 +1187,8 @@ func (s *Store) mergeBlockRecordTx(tx *sql.Tx, r SyncBlockRecord, baseHLC string
 	anyChange := false
 
 	if CompareHLC(r.ContentHLC, cur.ContentHLC) > 0 {
-		if cur.Content != r.Content && baseHLC != "" && baseHLC != cur.ContentHLC && cur.DeletedAt == 0 {
+		if cur.Content != r.Content && baseHLC != "" && baseHLC != cur.ContentHLC &&
+			!SameHLCDevice(r.ContentHLC, cur.ContentHLC) && cur.DeletedAt == 0 {
 			if err := s.insertConflictChildTx(tx, cur, cur.Content, cur.ContentHLC, nowTime); err != nil {
 				return false, false, err
 			}
@@ -1144,22 +1241,51 @@ func (s *Store) mergeBlockRecordTx(tx *sql.Tx, r SyncBlockRecord, baseHLC string
 	return err == nil, conflict, err
 }
 
-// insertConflictChildTx creates a deterministic child block preserving the losing version
-// of a concurrent offline edit so user text is never silently dropped.
+// insertConflictChildTx creates (or updates) a deterministic child block preserving the losing
+// version of a concurrent offline edit so user text is never silently dropped or spammed per keystroke.
 func (s *Store) insertConflictChildTx(tx *sql.Tx, parent SyncBlockRecord, losingContent, losingHLC string, nowTime time.Time) error {
 	if strings.TrimSpace(losingContent) == "" {
 		return nil
 	}
-	conflictID := "blk-conflict-" + parent.ID + "-" + losingHLC
-	var exists int
-	if err := tx.QueryRow(`SELECT 1 FROM blocks WHERE id = ?`, conflictID).Scan(&exists); err == nil {
-		return nil
+	suffix := losingHLC
+	if _, _, dev, ok := ParseHLC(losingHLC); ok && dev != "" {
+		suffix = dev
 	}
+	conflictID := "blk-conflict-" + parent.ID + "-" + suffix
 	now := nowTime.UnixMilli()
 	content := "[Sync Conflict] " + losingContent
 	taskStatus, taskPrio, taskDue := taskColumnValues(content, nowTime)
+
+	var existingHLC string
+	var existingDeleted int64
+	err := tx.QueryRow(`SELECT COALESCE(content_hlc, ''), deleted_at FROM blocks WHERE id = ?`, conflictID).
+		Scan(&existingHLC, &existingDeleted)
+	if err == nil {
+		// Already have a conflict child for this (parent, device); update only if this losing version is newer.
+		if existingDeleted > 0 || CompareHLC(losingHLC, existingHLC) <= 0 {
+			return nil
+		}
+		if _, err := tx.Exec(`
+			UPDATE blocks
+			SET content = ?, task_status = ?, task_prio = ?, task_due = ?, updated_at = ?, content_hlc = ?
+			WHERE id = ?
+		`, content, taskStatus, taskPrio, taskDue, now, losingHLC, conflictID); err != nil {
+			return fmt.Errorf("update conflict child block: %w", err)
+		}
+		if _, err := tx.Exec(`DELETE FROM blocks_fts WHERE block_id = ?`, conflictID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO blocks_fts (block_id, page_id, content) VALUES (?, ?, ?)`, conflictID, parent.PageID, content); err != nil {
+			return err
+		}
+		return s.syncBlockLinksTx(tx, conflictID, parent.PageID, content, now)
+	}
+	if err != sql.ErrNoRows {
+		return err
+	}
+
 	sortKey := KeyBetween("", "")
-	_, err := tx.Exec(`
+	_, err = tx.Exec(`
 		INSERT INTO blocks (id, page_id, parent_id, sort_key, content, collapsed, task_status, task_prio, task_due,
 		                    created_at, updated_at, deleted_at, content_hlc, pos_hlc, collapsed_hlc, deleted_hlc)
 		VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 0, ?, ?, ?, '')

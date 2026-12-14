@@ -101,6 +101,11 @@ func (e *Engine) SyncOnce(ctx context.Context) (SyncReport, error) {
 				if err := e.store.MarkSyncFileApplied(manifest.LatestSnapshotKey); err != nil {
 					return report, err
 				}
+				for _, covered := range env.CoveredOpKeys {
+					if covered != "" {
+						_ = e.store.MarkSyncFileApplied(covered)
+					}
+				}
 				report.PulledSnapshot = true
 				report.AppliedOps += res.AppliedOps
 				report.Conflicts += res.Conflicts
@@ -132,6 +137,15 @@ func (e *Engine) SyncOnce(ctx context.Context) (SyncReport, error) {
 		}
 		if applied {
 			continue
+		}
+		// Skip stale op batches from the snapshot author that were already captured in LatestSnapshotHLC.
+		if hasManifest && manifest.LatestSnapshotHLC != "" {
+			fileHLC := extractOpFileHLC(obj.Key)
+			if fileHLC != "" && store.SameHLCDevice(fileHLC, manifest.LatestSnapshotHLC) &&
+				store.CompareHLC(fileHLC, manifest.LatestSnapshotHLC) <= 0 {
+				_ = e.store.MarkSyncFileApplied(obj.Key)
+				continue
+			}
 		}
 		raw, err := e.remote.Get(ctx, obj.Key)
 		if err != nil {
@@ -190,22 +204,24 @@ func (e *Engine) SyncOnce(ctx context.Context) (SyncReport, error) {
 		if len(ops) == 0 {
 			break
 		}
-		payload, err := encodeOpsBatch(ops)
+		maxSeq := ops[len(ops)-1].Seq
+		batch := store.CoalesceOutboxOps(ops)
+		payload, err := encodeOpsBatch(batch)
 		if err != nil {
 			return report, err
 		}
-		lastOp := ops[len(ops)-1]
-		key := fmt.Sprintf("%s%s/%s-%06d.jsonl.gz", opsPrefix, e.store.DeviceID(), lastOp.HLC, lastOp.Seq)
+		lastOp := batch[len(batch)-1]
+		key := fmt.Sprintf("%s%s/%s-%06d.jsonl.gz", opsPrefix, e.store.DeviceID(), lastOp.HLC, maxSeq)
 		if err := e.remote.Put(ctx, key, payload); err != nil {
 			return report, fmt.Errorf("upload op batch %q: %w", key, err)
 		}
 		if err := e.store.MarkSyncFileApplied(key); err != nil {
 			return report, err
 		}
-		if err := e.store.DeleteOutboxUpTo(lastOp.Seq); err != nil {
+		if err := e.store.DeleteOutboxUpTo(maxSeq); err != nil {
 			return report, err
 		}
-		report.PushedOps += len(ops)
+		report.PushedOps += len(batch)
 		pushedFiles++
 		if len(ops) < e.opts.PushBatchLimit {
 			break
@@ -253,13 +269,22 @@ func (e *Engine) uploadSnapshot(ctx context.Context) (string, string, error) {
 	if err != nil {
 		return "", "", fmt.Errorf("export snapshot: %w", err)
 	}
+	var coveredOps []string
+	if appliedFiles, err := e.store.ListAppliedSyncFiles(); err == nil {
+		for _, k := range appliedFiles {
+			if strings.HasPrefix(k, opsPrefix) {
+				coveredOps = append(coveredOps, k)
+			}
+		}
+	}
 	hlc := e.store.NextHLC()
 	env := SnapshotEnvelope{
-		Version:   protocolVersion,
-		HLC:       hlc,
-		DeviceID:  e.store.DeviceID(),
-		CreatedAt: time.Now().UnixMilli(),
-		Snapshot:  snap,
+		Version:       protocolVersion,
+		HLC:           hlc,
+		DeviceID:      e.store.DeviceID(),
+		CreatedAt:     time.Now().UnixMilli(),
+		CoveredOpKeys: coveredOps,
+		Snapshot:      snap,
 	}
 	raw, err := encodeSnapshot(env)
 	if err != nil {

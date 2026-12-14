@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.4
+
+- Fixed false `[Sync Conflict]` blocks caused by replaying stale ops from the same device or pre-snapshot op batches on newly paired devices (`SameHLCDevice` guard + snapshot `CoveredOpKeys` tracking)
+- Coalesced rapid same-device block text edits in outbox batches and deduplicated conflict child blocks per device so genuine offline conflicts keep at most one clean `[Sync Conflict]` block with the final version
+- Triggered immediate 3-second debounced auto-sync push on all structural outliner edits (Enter split, Tab indent, Shift+Tab outdent, collapse toggle, and Backspace delete)
+
 ## 0.2.3
 
 - Added **Delete Page** support in both **All Pages** list and the page detail header with a confirmation modal, soft-deleting page blocks/attributes, cleaning up FTS5 & links, propagating sync tombstones across devices, and allowing same-title recreation
