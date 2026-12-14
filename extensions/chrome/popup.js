@@ -251,7 +251,7 @@ async function extractCurrentTab() {
   try {
     const results = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      files: ['extractor.js']
+      files: ['Readability.js', 'extractor.js']
     });
     if (results && results[0] && results[0].result) {
       return { ...fallback, ...results[0].result };
