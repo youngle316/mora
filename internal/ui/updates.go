@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/markdown"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 	"github.com/yanglele/mora/internal/app"
 )
@@ -105,11 +106,18 @@ func renderUpdatesSettingsCard(c *ui.Context, s *app.State, tk *theme.Tokens) {
 				})
 			}
 
-			// Optional release notes summary when a new version is found
-			if s.UpdateNotes != "" && (s.UpdateStatus == app.UpdateAvailable || s.UpdateStatus == app.UpdateDownloading || s.UpdateStatus == app.UpdateReady) {
-				ui.Column(c.Key("upd-notes")).Padding(10, 14).Gap(4).Radius(tk.BorderRadius).
+			// Rendered Markdown release notes when a new version is found
+			if notes := strings.TrimSpace(s.UpdateNotes); notes != "" && (s.UpdateStatus == app.UpdateAvailable || s.UpdateStatus == app.UpdateDownloading || s.UpdateStatus == app.UpdateReady) {
+				ui.Column(c.Key("upd-notes")).Padding(12, 16).Radius(tk.BorderRadius).
 					Background(tk.BgContainer).Border(1, tk.BorderSecondary).AlignItems(ui.Stretch).Children(func() {
-					ui.Text(c, s.UpdateNotes).FontSize(12).LineHeight(1.55).TextColor(tk.TextSecondary).MaxLines(8)
+					markdown.Markdown(c.Key("upd-notes-md"), notes, markdown.MarkdownProps{
+						Variant:        markdown.Chat,
+						FontSize:       13,
+						HeaderMultiple: 0.25,
+						MarginMultiple: 0.7,
+						LineHeight:     1.6,
+						OnLink:         s.OpenExternalURL,
+					})
 				})
 			}
 		})

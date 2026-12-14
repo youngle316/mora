@@ -61,6 +61,7 @@ func WindowOptions(state *app.State) mygo.WindowOptions {
 	}
 	return mygo.WindowOptions{
 		Title:                "Mora",
+		StateKey:             "main",
 		Width:                1280,
 		Height:               800,
 		MinWidth:             960,
@@ -276,13 +277,10 @@ func sidebar(c *ui.Context, s *app.State, tk *theme.Tokens) {
 				})
 			})
 
-			// Footer: SQLite WAL indicator + Appearance cycle + Settings
+			// Footer: Sync status icon + Appearance cycle + Settings
 			ui.Box(c).Height(1).Shrink(0).Background(tk.BorderSecondary)
 			ui.Row(c).Shrink(0).Padding(8, 10).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(6, 6).Radius(3).Background(tk.Success)
-					ui.Text(c, m.DbStatusLocal()).FontSize(11).TextColor(tk.TextDescription).SingleLine()
-				})
+				sidebarSyncIndicator(c, s, tk)
 				ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
 					if action.ActionIcon(c, appearanceIcon(s.Appearance), smallIcon(m.TitleBarAppearance())).Clicked() {
 						s.SetAppearance((s.Appearance + 1) % 3)
@@ -308,6 +306,59 @@ func appearanceIcon(a app.Appearance) *ui.SVG {
 	default:
 		return lucide.Monitor()
 	}
+}
+
+func syncStatusVisual(s *app.State, m locales.Messages, tk *theme.Tokens) (icon *ui.SVG, color ui.Color, hasColor bool, tip string) {
+	switch {
+	case !s.SyncEnabled:
+		return lucide.CloudOff(), ui.Color{}, false, m.SyncHeading() + " · " + m.SyncStatusOff()
+	case s.SyncInProgress:
+		return lucide.CloudSync(), tk.Info, true, m.SyncSyncing()
+	case s.SyncLastError != "":
+		errMsg := strings.TrimSpace(s.SyncLastError)
+		if runes := []rune(errMsg); len(runes) > 64 {
+			errMsg = string(runes[:64]) + "…"
+		}
+		return lucide.CloudAlert(), tk.Error, true, m.SyncStatusError() + " · " + errMsg
+	case s.SyncPendingOps > 0:
+		return lucide.CloudUpload(), tk.Warning, true, m.SyncStatusPending(s.SyncPendingOps) + " · " + m.SyncNow()
+	default:
+		detail := m.SyncNeverSynced()
+		if !s.SyncLastSyncedAt.IsZero() {
+			detail = m.SyncLastSynced(s.SyncLastSyncedAt.Format("15:04:05"))
+		}
+		return lucide.CloudCheck(), tk.Success, true, m.SyncStatusSynced() + " · " + detail
+	}
+}
+
+func sidebarSyncIndicator(c *ui.Context, s *app.State, tk *theme.Tokens) {
+	m := tr(c, s)
+	icon, color, hasColor, tip := syncStatusVisual(s, m, tk)
+	ui.Row(c.Key("sidebar-sync")).Gap(4).AlignItems(ui.Center).Children(func() {
+		btn := action.ActionIcon(c.Key("sync-status-btn"), icon, action.ActionIconProps{
+			Size:   theme.Small,
+			Title:  tip,
+			Danger: s.SyncEnabled && s.SyncLastError != "",
+		})
+		if hasColor {
+			btn.TextColor(color)
+		}
+		if btn.Clicked() {
+			switch {
+			case !s.SyncEnabled || s.SyncLastError != "":
+				s.OpenSettingsTab(app.SettingsTabSync)
+			case !s.SyncInProgress && s.OnSyncNow != nil:
+				s.OnSyncNow()
+			default:
+				s.OpenSettingsTab(app.SettingsTabSync)
+			}
+		}
+		if s.SyncEnabled && !s.SyncInProgress && s.SyncLastError == "" && s.SyncPendingOps > 0 {
+			ui.Row(c.Key("sync-pending-badge")).Padding(1, 5).Radius(99).Background(tk.WarningFillTertiary).Children(func() {
+				ui.Text(c, fmt.Sprintf("%d", s.SyncPendingOps)).FontSize(10).FontWeight(600).TextColor(tk.WarningText).SingleLine()
+			})
+		}
+	})
 }
 
 func navRow(c *ui.Context, tk *theme.Tokens, label string, icon *ui.SVG, badge string, active bool) bool {
@@ -398,27 +449,29 @@ func contentCard(c *ui.Context, s *app.State, tk *theme.Tokens) {
 			})
 			ui.Box(c).Height(1).Shrink(0).Background(tk.BorderSecondary)
 
-			// Scrollable body
-			ui.Scroll(c.Key("scroll-"+string(cur.Kind)+"-"+cur.PageTitle)).Grow(1).Basis(0).Children(func() {
-				ui.Column(c).AlignItems(ui.Center).Padding(28, 36, 48, 36).Children(func() {
-					docCol := ui.Column(c).Width(760).MaxWidthPercent(100).Gap(16)
-					applyBodyFont(docCol, s)
-					docCol.Children(func() {
-						switch cur.Kind {
-						case app.RouteJournals:
-							journalsView(c, s, tk)
-						case app.RouteTasks:
-							tasksView(c, s, tk)
-						case app.RouteAllPages:
-							allPagesView(c, s, tk)
-						case app.RoutePage:
-							pageDetailView(c, s, tk, cur.PageTitle)
-						case app.RouteSettings:
-							settingsView(c, s, tk)
-						}
+			// Body: Settings uses its own two-pane layout; document views share the centered 760px scroll column.
+			if cur.Kind == app.RouteSettings {
+				settingsView(c, s, tk)
+			} else {
+				ui.Scroll(c.Key("scroll-"+string(cur.Kind)+"-"+cur.PageTitle)).Grow(1).Basis(0).Children(func() {
+					ui.Column(c).AlignItems(ui.Center).Padding(28, 36, 48, 36).Children(func() {
+						docCol := ui.Column(c).Width(760).MaxWidthPercent(100).Gap(16)
+						applyBodyFont(docCol, s)
+						docCol.Children(func() {
+							switch cur.Kind {
+							case app.RouteJournals:
+								journalsView(c, s, tk)
+							case app.RouteTasks:
+								tasksView(c, s, tk)
+							case app.RouteAllPages:
+								allPagesView(c, s, tk)
+							case app.RoutePage:
+								pageDetailView(c, s, tk, cur.PageTitle)
+							}
+						})
 					})
 				})
-			})
+			}
 		})
 }
 
@@ -449,6 +502,8 @@ func contentHeaderLeft(c *ui.Context, s *app.State, cur app.Route, tk *theme.Tok
 		case app.RouteSettings:
 			ui.Icon(c, lucide.Settings()).FontSize(15)
 			ui.Text(c, m.NavSettings()).FontSize(13).FontWeight(600).TextColor(tk.Text)
+			ui.Text(c, "/").TextColor(tk.TextQuaternary)
+			ui.Text(c, settingsTabTitle(activeSettingsTab(s), m)).FontSize(13)
 		}
 	})
 }
@@ -555,108 +610,201 @@ func allPagesView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 	})
 }
 
+func activeSettingsTab(s *app.State) app.SettingsTab {
+	switch s.SettingsTab {
+	case app.SettingsTabGeneral, app.SettingsTabTypography, app.SettingsTabSync, app.SettingsTabUpdates:
+		return s.SettingsTab
+	default:
+		return app.SettingsTabGeneral
+	}
+}
+
+func settingsTabTitle(tab app.SettingsTab, m locales.Messages) string {
+	switch tab {
+	case app.SettingsTabTypography:
+		return m.SettingsTypography()
+	case app.SettingsTabSync:
+		return m.SyncHeading()
+	case app.SettingsTabUpdates:
+		return m.SettingsUpdatesHeading()
+	default:
+		return m.SettingsHeading()
+	}
+}
+
 func settingsView(c *ui.Context, s *app.State, tk *theme.Tokens) {
 	m := tr(c, s)
-	showUpdatesFirst := s.UpdateStatus == app.UpdateChecking ||
-		s.UpdateStatus == app.UpdateAvailable ||
-		s.UpdateStatus == app.UpdateDownloading ||
-		s.UpdateStatus == app.UpdateReady ||
-		s.UpdateStatus == app.UpdateError
+	active := activeSettingsTab(s)
 
-	ui.Column(c).Gap(24).AlignItems(ui.Stretch).Children(func() {
-		if showUpdatesFirst {
-			renderUpdatesSettingsCard(c, s, tk)
+	type tabDef struct {
+		id       app.SettingsTab
+		label    string
+		icon     *ui.SVG
+		dot      bool
+		dotColor ui.Color
+	}
+
+	syncDot := false
+	var syncDotColor ui.Color
+	if s.SyncEnabled {
+		syncDot = true
+		switch {
+		case s.SyncInProgress:
+			syncDotColor = tk.Info
+		case s.SyncLastError != "":
+			syncDotColor = tk.Error
+		case s.SyncPendingOps > 0:
+			syncDotColor = tk.Warning
+		default:
+			syncDotColor = tk.Success
 		}
+	}
 
-		// Typography section (PopAgent-style card with live preview)
-		renderTypographySettingsCard(c, s, tk, false)
+	tabs := []tabDef{
+		{id: app.SettingsTabGeneral, label: m.SettingsHeading(), icon: lucide.SlidersHorizontal()},
+		{id: app.SettingsTabTypography, label: m.SettingsTypography(), icon: lucide.Type()},
+		{id: app.SettingsTabSync, label: m.SyncHeading(), icon: lucide.CloudSync(), dot: syncDot, dotColor: syncDotColor},
+		{id: app.SettingsTabUpdates, label: m.SettingsUpdatesHeading(), icon: lucide.ArrowUpCircle(), dot: s.UpdateStatus == app.UpdateAvailable || s.UpdateStatus == app.UpdateReady, dotColor: tk.Info},
+	}
 
-		// Cloud Sync section (WebDAV / S3-R2 / Local Folder + optional E2EE)
-		renderSyncSettingsCard(c, s, tk, false)
-
-		// General section (Language, Appearance, Brackets, Storage)
-		ui.Column(c).Gap(10).AlignItems(ui.Stretch).Children(func() {
-			ui.Text(c, m.SettingsHeading()).FontSize(16).FontWeight(600).TextColor(tk.Text)
-			ui.Column(c).Padding(16).Gap(14).Radius(tk.BorderRadiusLG).
-				Background(tk.BgContainerSecondary).Border(1, tk.BorderSecondary).AlignItems(ui.Stretch).Children(func() {
-				// Language (System / 简体中文 / English)
-				ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					ui.Text(c, m.SettingsLanguage()).FontSize(14).FontWeight(500).TextColor(tk.Text)
-					langIdx := 0
-					switch s.Language {
-					case "zh-Hans":
-						langIdx = 1
-					case "en":
-						langIdx = 2
-					}
-					prevIdx := langIdx
-					action.Segmented(c, &langIdx, []string{m.SettingsLangSystem(), "简体中文", "English"}, action.SegmentedProps{})
-					if langIdx != prevIdx {
-						tags := []string{"", "zh-Hans", "en"}
-						s.SetLanguage(tags[langIdx])
-					}
-				})
-
-				ui.Box(c).Height(1).Shrink(0).Background(tk.BorderSecondary)
-
-				// Appearance (System / Light / Dark)
-				ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					ui.Text(c, m.SettingsAppearance()).FontSize(14).FontWeight(500).TextColor(tk.Text)
-					mode := int(s.Appearance)
-					action.Segmented(c, &mode, []string{m.SettingsThemeSystem(), m.SettingsThemeLight(), m.SettingsThemeDark()}, action.SegmentedProps{})
-					s.SetAppearance(app.Appearance(mode))
-				})
-
-				ui.Box(c).Height(1).Shrink(0).Background(tk.BorderSecondary)
-
-				// Show [[ ]] brackets
-				ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					ui.Text(c, m.SettingsShowBrackets()).FontSize(14).FontWeight(500).TextColor(tk.Text)
-					show := s.ShowBrackets
-					choice.Switch(c, &show, choice.SwitchProps{}).Label(m.SettingsShowBrackets())
-					s.SetShowBrackets(show)
-				})
-
-				dataDir := s.DataDir()
-				dbPath := ":memory:"
-				if s.Store != nil {
-					dbPath = s.Store.Path()
+	ui.Row(c.Key("settings-layout")).Grow(1).Basis(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+		// Left category tab rail
+		ui.Column(c.Key("settings-tabs")).Width(184).Shrink(0).Padding(16, 10).Gap(2).Children(func() {
+			for _, tab := range tabs {
+				isActive := active == tab.id
+				row := ui.ButtonBase(c.Key("stab-"+string(tab.id))).Label(tab.label).Row().Height(34).Padding(0, 10).Gap(8).
+					AlignItems(ui.Center).Justify(ui.SpaceBetween).Radius(tk.BorderRadius).Cursor(ui.CursorPointer)
+				hovered := row.Hovered()
+				text, glyph := tk.TextSecondary, tk.TextDescription
+				switch {
+				case isActive && hovered:
+					row.Background(tk.FillSecondary)
+				case isActive, hovered:
+					row.Background(tk.FillTertiary)
 				}
-				ui.Box(c).Height(1).Shrink(0).Background(tk.BorderSecondary)
-				ui.Column(c).Gap(10).AlignItems(ui.Stretch).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
-						ui.Text(c, m.SettingsDbPath()).FontSize(14).FontWeight(500).TextColor(tk.Text).Grow(1).Basis(0).MinWidth(0)
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-							if s.IsCustomDataDir() {
-								if action.Button(c, m.SettingsResetFolder(), action.ButtonProps{}).Clicked() && s.OnResetDataDir != nil {
-									s.OnResetDataDir()
-								}
-							}
-							if action.Button(c, m.SettingsRevealFolder(), action.ButtonProps{}).Clicked() && s.OnRevealDataDir != nil {
-								s.OnRevealDataDir(dbPath)
-							}
-							if action.Button(c, m.SettingsChangeFolder(), action.ButtonProps{Variant: action.Primary}).Clicked() && s.OnChooseDataDir != nil {
-								s.OnChooseDataDir()
-							}
-						})
+				if isActive {
+					text, glyph = tk.Text, tk.Text
+				}
+				row.Children(func() {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).Basis(0).MinWidth(0).Children(func() {
+						ui.Icon(c, tab.icon).FontSize(15).TextColor(glyph).Shrink(0)
+						txt := ui.Text(c, tab.label).FontSize(13).TextColor(text).SingleLine()
+						if isActive {
+							txt.FontWeight(500)
+						}
 					})
-					ui.Row(c).Padding(8, 12).Gap(10).Radius(tk.BorderRadius).
-						Background(tk.BgContainer).Border(1, tk.BorderSecondary).
-						AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						pathEl := ui.Text(c, dataDir).FontSize(12).TextColor(tk.TextSecondary).SingleLine()
-						applyCodeFont(pathEl, s)
-						ui.Box(c).Shrink(0).Children(func() {
-							display.Tag(c, "WAL + FTS5", display.TagProps{Color: display.TagSuccess, Variant: display.TagFilled})
-						})
+					if tab.dot {
+						ui.Box(c).Size(6, 6).Radius(3).Background(tab.dotColor).Shrink(0)
+					}
+				})
+				if row.Clicked() {
+					s.SettingsTab = tab.id
+				}
+			}
+		})
+
+		ui.Box(c).Width(1).Shrink(0).Background(tk.BorderSecondary)
+
+		// Right scrollable active settings pane
+		ui.Scroll(c.Key("scroll-settings-"+string(active))).Grow(1).Basis(0).MinWidth(0).Children(func() {
+			ui.Column(c).AlignItems(ui.Center).Padding(24, 32, 48, 32).Children(func() {
+				pane := ui.Column(c).Width(680).MaxWidthPercent(100).Gap(16).AlignItems(ui.Stretch)
+				applyBodyFont(pane, s)
+				pane.Children(func() {
+					switch active {
+					case app.SettingsTabTypography:
+						renderTypographySettingsCard(c, s, tk, false)
+					case app.SettingsTabSync:
+						renderSyncSettingsCard(c, s, tk, false)
+					case app.SettingsTabUpdates:
+						renderUpdatesSettingsCard(c, s, tk)
+					default:
+						renderGeneralSettingsCard(c, s, tk)
+					}
+				})
+			})
+		})
+	})
+}
+
+func renderGeneralSettingsCard(c *ui.Context, s *app.State, tk *theme.Tokens) {
+	m := tr(c, s)
+	ui.Column(c.Key("settings-general")).Gap(10).AlignItems(ui.Stretch).Children(func() {
+		ui.Text(c, m.SettingsHeading()).FontSize(16).FontWeight(600).TextColor(tk.Text)
+		ui.Column(c).Padding(16).Gap(14).Radius(tk.BorderRadiusLG).
+			Background(tk.BgContainerSecondary).Border(1, tk.BorderSecondary).AlignItems(ui.Stretch).Children(func() {
+			// Language (System / 简体中文 / English)
+			ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Text(c, m.SettingsLanguage()).FontSize(14).FontWeight(500).TextColor(tk.Text)
+				langIdx := 0
+				switch s.Language {
+				case "zh-Hans":
+					langIdx = 1
+				case "en":
+					langIdx = 2
+				}
+				prevIdx := langIdx
+				action.Segmented(c, &langIdx, []string{m.SettingsLangSystem(), "简体中文", "English"}, action.SegmentedProps{})
+				if langIdx != prevIdx {
+					tags := []string{"", "zh-Hans", "en"}
+					s.SetLanguage(tags[langIdx])
+				}
+			})
+
+			ui.Box(c).Height(1).Shrink(0).Background(tk.BorderSecondary)
+
+			// Appearance (System / Light / Dark)
+			ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Text(c, m.SettingsAppearance()).FontSize(14).FontWeight(500).TextColor(tk.Text)
+				mode := int(s.Appearance)
+				action.Segmented(c, &mode, []string{m.SettingsThemeSystem(), m.SettingsThemeLight(), m.SettingsThemeDark()}, action.SegmentedProps{})
+				s.SetAppearance(app.Appearance(mode))
+			})
+
+			ui.Box(c).Height(1).Shrink(0).Background(tk.BorderSecondary)
+
+			// Show [[ ]] brackets
+			ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Text(c, m.SettingsShowBrackets()).FontSize(14).FontWeight(500).TextColor(tk.Text)
+				show := s.ShowBrackets
+				choice.Switch(c, &show, choice.SwitchProps{}).Label(m.SettingsShowBrackets())
+				s.SetShowBrackets(show)
+			})
+
+			dataDir := s.DataDir()
+			dbPath := ":memory:"
+			if s.Store != nil {
+				dbPath = s.Store.Path()
+			}
+			ui.Box(c).Height(1).Shrink(0).Background(tk.BorderSecondary)
+			ui.Column(c).Gap(10).AlignItems(ui.Stretch).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
+					ui.Text(c, m.SettingsDbPath()).FontSize(14).FontWeight(500).TextColor(tk.Text).Grow(1).Basis(0).MinWidth(0)
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+						if s.IsCustomDataDir() {
+							if action.Button(c, m.SettingsResetFolder(), action.ButtonProps{}).Clicked() && s.OnResetDataDir != nil {
+								s.OnResetDataDir()
+							}
+						}
+						if action.Button(c, m.SettingsRevealFolder(), action.ButtonProps{}).Clicked() && s.OnRevealDataDir != nil {
+							s.OnRevealDataDir(dbPath)
+						}
+						if action.Button(c, m.SettingsChangeFolder(), action.ButtonProps{Variant: action.Primary}).Clicked() && s.OnChooseDataDir != nil {
+							s.OnChooseDataDir()
+						}
+					})
+				})
+				ui.Row(c).Padding(8, 12).Gap(10).Radius(tk.BorderRadius).
+					Background(tk.BgContainer).Border(1, tk.BorderSecondary).
+					AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+					pathEl := ui.Text(c, dataDir).FontSize(12).TextColor(tk.TextSecondary).SingleLine()
+					applyCodeFont(pathEl, s)
+					ui.Box(c).Shrink(0).Children(func() {
+						display.Tag(c, "WAL + FTS5", display.TagProps{Color: display.TagSuccess, Variant: display.TagFilled})
 					})
 				})
 			})
 		})
-
-		// Software updates section (shown at bottom when idle/up-to-date)
-		if !showUpdatesFirst {
-			renderUpdatesSettingsCard(c, s, tk)
-		}
 	})
 }
 

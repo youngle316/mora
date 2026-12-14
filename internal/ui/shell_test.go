@@ -171,7 +171,7 @@ func TestWikiAutocompleteCompletion(t *testing.T) {
 func TestTypographyShortcutsAndPersistence(t *testing.T) {
 	s, tt := newTestShell(t)
 	s.SetLanguage("zh-Hans")
-	s.Navigate(app.Route{Kind: app.RouteSettings})
+	s.OpenSettingsTab(app.SettingsTabTypography)
 	settle(tt)
 
 	if !tt.HasText("排版") || !tt.HasText("文字大小") || !tt.HasText("Mora 会同时排版正文与代码。") {
@@ -439,21 +439,24 @@ func TestSettingsUpdatesLifecycle(t *testing.T) {
 	s, tt := newTestShell(t)
 	s.SetLanguage("zh-Hans")
 	s.AppVersion = "0.1.1"
-	s.Navigate(app.Route{Kind: app.RouteSettings})
+	s.OpenSettingsTab(app.SettingsTabUpdates)
 	settle(tt)
 
 	if !tt.HasText("软件更新") || !tt.HasText("v0.1.1") || !tt.HasText("检查更新") {
 		t.Fatalf("settings updates initial texts %q, want 软件更新 / v0.1.1 / 检查更新", tt.Texts())
 	}
 
-	// Simulate an update being found
+	// Simulate an update being found with Markdown release notes
 	s.UpdateStatus = app.UpdateAvailable
 	s.UpdateVersion = "0.1.2"
-	s.UpdateNotes = "- 内置签名自动更新与进度条\n- 支持 GitHub Release 自动检测"
+	s.UpdateNotes = "### 更新内容\n\n- 内置 **签名自动更新** 与进度条\n- 支持 `GitHub Release` 自动检测"
 	s.UpdateCanAutoInstall = true
 	settle(tt)
 	if !tt.HasText("发现新版本 v0.1.2") || !tt.HasText("下载并安装") {
 		t.Fatalf("update available texts %q", tt.Texts())
+	}
+	if !tt.HasText("签名自动更新") || tt.HasText("**签名自动更新**") {
+		t.Fatalf("expected release notes rendered as Markdown without raw markers, texts=%q", tt.Texts())
 	}
 
 	// Simulate downloading progress
@@ -508,6 +511,110 @@ func TestRichTextFormattingAndShortcuts(t *testing.T) {
 	settle(tt)
 	if got := doc.ByID[newID].Content; got != "==重点内容==" {
 		t.Fatalf("after Cmd+Shift+H, content = %q, want ==重点内容==", got)
+	}
+}
+
+func TestWindowOptionsPersistsStateKey(t *testing.T) {
+	opts := WindowOptions(app.New(nil))
+	if opts.StateKey != "main" {
+		t.Fatalf("WindowOptions.StateKey = %q, want %q", opts.StateKey, "main")
+	}
+}
+
+func TestSidebarFooterSyncIndicator(t *testing.T) {
+	s, tt := newTestShell(t)
+	s.SetLanguage("zh-Hans")
+	settle(tt)
+
+	// Footer should no longer display "SQLite WAL" text.
+	if tt.HasText("SQLite WAL") {
+		t.Fatalf("expected SQLite WAL text removed from footer, texts=%q", tt.Texts())
+	}
+
+	// Disabled state -> clicking icon navigates to Settings -> Cloud Sync tab.
+	if err := tt.Click("多端云同步 · 未启用"); err != nil {
+		t.Fatalf("click disabled sync icon: %v", err)
+	}
+	settle(tt)
+	if s.Current().Kind != app.RouteSettings || s.SettingsTab != app.SettingsTabSync {
+		t.Fatalf("after clicking disabled sync icon, route=%v tab=%q, want settings/sync", s.Current().Kind, s.SettingsTab)
+	}
+
+	// Enabled + synced state -> clicking icon invokes OnSyncNow.
+	s.Navigate(app.Route{Kind: app.RouteJournals})
+	syncNowCalled := false
+	s.OnSyncNow = func() { syncNowCalled = true }
+	s.SyncEnabled = true
+	s.SyncPendingOps = 0
+	s.SyncLastSyncedAt = time.Date(2026, 12, 14, 16, 10, 5, 0, time.Local)
+	settle(tt)
+	if err := tt.Click("已同步 · 上次同步 16:10:05"); err != nil {
+		t.Fatalf("click synced icon: %v", err)
+	}
+	settle(tt)
+	if !syncNowCalled {
+		t.Fatalf("expected clicking synced icon to trigger OnSyncNow")
+	}
+
+	// Pending state -> shows numeric count badge only and triggers sync on click.
+	s.SyncPendingOps = 4
+	settle(tt)
+	if !tt.HasText("4") {
+		t.Fatalf("expected pending numeric badge 4, texts=%q", tt.Texts())
+	}
+
+	// Error state -> clicking opens Settings -> Cloud Sync tab.
+	s.SyncPendingOps = 0
+	s.SyncLastError = "connection refused"
+	settle(tt)
+	if err := tt.Click("同步失败 · connection refused"); err != nil {
+		t.Fatalf("click error sync icon: %v", err)
+	}
+	settle(tt)
+	if s.Current().Kind != app.RouteSettings || s.SettingsTab != app.SettingsTabSync {
+		t.Fatalf("after clicking error sync icon, route=%v tab=%q, want settings/sync", s.Current().Kind, s.SettingsTab)
+	}
+}
+
+func TestSettingsLeftTabsNavigation(t *testing.T) {
+	s, tt := newTestShell(t)
+	s.SetLanguage("zh-Hans")
+	s.Navigate(app.Route{Kind: app.RouteSettings})
+	settle(tt)
+
+	// Default tab is General: shows language/appearance, hides Typography/Sync/Updates details.
+	if !tt.HasText("界面语言") || !tt.HasText("外观模式") {
+		t.Fatalf("expected General settings on default tab, texts=%q", tt.Texts())
+	}
+	if tt.HasText("正文字体") || tt.HasText("同步方式") || tt.HasText("检查更新") {
+		t.Fatalf("expected other settings categories hidden on General tab, texts=%q", tt.Texts())
+	}
+
+	// Switch to Typography via left tab button.
+	if err := tt.Click("排版"); err != nil {
+		t.Fatalf("click Typography tab: %v", err)
+	}
+	settle(tt)
+	if s.SettingsTab != app.SettingsTabTypography || !tt.HasText("正文字体") || tt.HasText("界面语言") {
+		t.Fatalf("after clicking Typography tab, tab=%q texts=%q", s.SettingsTab, tt.Texts())
+	}
+
+	// Switch to Cloud Sync via left tab button.
+	if err := tt.Click("多端云同步"); err != nil {
+		t.Fatalf("click Cloud Sync tab: %v", err)
+	}
+	settle(tt)
+	if s.SettingsTab != app.SettingsTabSync || !tt.HasText("同步方式") || tt.HasText("正文字体") {
+		t.Fatalf("after clicking Cloud Sync tab, tab=%q texts=%q", s.SettingsTab, tt.Texts())
+	}
+
+	// Switch to Updates via left tab button.
+	if err := tt.Click("软件更新"); err != nil {
+		t.Fatalf("click Updates tab: %v", err)
+	}
+	settle(tt)
+	if s.SettingsTab != app.SettingsTabUpdates || !tt.HasText("检查更新") || tt.HasText("同步方式") {
+		t.Fatalf("after clicking Updates tab, tab=%q texts=%q", s.SettingsTab, tt.Texts())
 	}
 }
 
@@ -597,15 +704,23 @@ func TestShellVisualSnapshots(t *testing.T) {
 	settle(tt)
 	save("mora-links-light-zh.png", tt)
 
-	s.Navigate(app.Route{Kind: app.RouteSettings})
-	s.AppVersion = "0.1.1"
+	s.SyncEnabled = true
+	s.SyncLastSyncedAt = time.Date(2026, 12, 14, 16, 10, 5, 0, time.Local)
+
+	s.OpenSettingsTab(app.SettingsTabGeneral)
+	s.AppVersion = "0.2.4"
 	s.UpdateStatus = app.UpdateAvailable
-	s.UpdateVersion = "0.1.2"
-	s.UpdateNotes = "- 内置签名自动检查更新与进度条下载\n- 菜单栏新增「检查更新…」入口"
+	s.UpdateVersion = "0.2.5"
+	s.UpdateNotes = "### 更新内容\n\n- **窗口状态记忆**：重新打开窗口时自动恢复上次的尺寸与位置（`StateKey`）\n- **同步状态图标**：左下角以图标展示同步状态与待上传数量\n- **设置分类导航**：设置页拆分左侧分类 Tab，更新日志支持 Markdown 渲染"
 	s.UpdateCanAutoInstall = true
 	settle(tt)
-	// Scroll settings down to show the Updates card clearly
-	tt.Scroll(640, 400, 0, -400)
+	save("mora-settings-general-light.png", tt)
+
+	s.OpenSettingsTab(app.SettingsTabSync)
+	settle(tt)
+	save("mora-settings-sync-light.png", tt)
+
+	s.OpenSettingsTab(app.SettingsTabUpdates)
 	settle(tt)
 	save("mora-settings-updates-light.png", tt)
 

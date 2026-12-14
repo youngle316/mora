@@ -23,6 +23,16 @@ const (
 	RouteSettings RouteKind = "settings"
 )
 
+// SettingsTab identifies the active section in desktop Settings.
+type SettingsTab string
+
+const (
+	SettingsTabGeneral    SettingsTab = "general"
+	SettingsTabTypography SettingsTab = "typography"
+	SettingsTabSync       SettingsTab = "sync"
+	SettingsTabUpdates    SettingsTab = "updates"
+)
+
 // Route represents a navigable destination in the single-focus history stack.
 type Route struct {
 	Kind      RouteKind
@@ -125,6 +135,7 @@ type State struct {
 
 	ShowBrackets    bool
 	Appearance      Appearance
+	SettingsTab     SettingsTab
 	Language        string // "" = system, "zh-Hans", "en"
 	FontSize        int    // 12..20 pt, default 14
 	BodyFont        string // "" = system default
@@ -207,6 +218,7 @@ func New(st *store.Store) *State {
 		BacklinkCollapsed: map[string]bool{},
 		ShowBrackets:      true,
 		Appearance:        AppearanceSystem,
+		SettingsTab:       SettingsTabGeneral,
 		Language:          "",
 		FontSize:          14,
 		SyncProvider:      syncengine.ProviderOff,
@@ -606,6 +618,15 @@ func (s *State) Navigate(r Route) {
 			s.ReloadPages()
 		}
 	}
+}
+
+// OpenSettingsTab selects tab and navigates to the Settings view.
+func (s *State) OpenSettingsTab(tab SettingsTab) {
+	if tab == "" {
+		tab = SettingsTabGeneral
+	}
+	s.SettingsTab = tab
+	s.Navigate(Route{Kind: RouteSettings})
 }
 
 // OpenPage navigates to an existing named page.

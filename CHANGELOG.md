@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.5
+
+- Persisted desktop window size, position, and maximized/fullscreen state across launches via MyGo `StateKey`
+- Replaced the bottom-left `SQLite WAL · Local` footer label with a compact icon-based **Cloud Sync** status indicator (`CloudOff` / `CloudCheck` / `CloudSync` / `CloudUpload` with pending count / `CloudAlert`) featuring status tooltips and one-click sync or settings navigation
+- Redesigned desktop **Settings** with a dedicated left category tab rail (**General**, **Typography**, **Cloud Sync**, **Updates**) and live status dots, fixing the jump-to-top behavior when checking for updates
+- Rendered software update release notes as formatted **Markdown** with headings, lists, inline code, and clickable links instead of truncated plain text
+
 ## 0.2.4
 
 - Fixed false `[Sync Conflict]` blocks caused by replaying stale ops from the same device or pre-snapshot op batches on newly paired devices (`SameHLCDevice` guard + snapshot `CoveredOpKeys` tracking)

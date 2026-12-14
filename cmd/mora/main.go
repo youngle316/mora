@@ -63,7 +63,7 @@ func main() {
 	}
 	appVer := mygo.App.Version()
 	if appVer == "" {
-		appVer = "0.2.4"
+		appVer = "0.2.5"
 	}
 	state.AppVersion = appVer
 	updSvc := updater.New(appVer)
@@ -104,7 +104,7 @@ func main() {
 							}
 							if target != nil {
 								target.Update(func() {
-									state.Navigate(app.Route{Kind: app.RouteSettings})
+									state.OpenSettingsTab(app.SettingsTabUpdates)
 									state.CheckForUpdates(false)
 								})
 							}
